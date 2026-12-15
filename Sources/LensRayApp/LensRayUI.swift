@@ -377,7 +377,12 @@ struct LensHistoryEntry: Identifiable {
 final class LensRayViewModel {
     var selectedMode: LensMode = .refraction {
         didSet {
-            LRSoundEngine.shared.playClick(pitch: selectedMode == .refraction ? 1.08 : 0.94)
+            let pitch: Double = switch selectedMode {
+            case .refraction: 1.08
+            case .caustic: 0.96
+            case .projection: 0.86
+            }
+            LRSoundEngine.shared.playClick(pitch: pitch)
             DesktopLensGun.shared.refreshHUD()
         }
     }
@@ -862,26 +867,28 @@ struct LensRayView: View {
         VStack(spacing: 0) {
             Spacer().frame(height: 14)
 
-            // Row 1 (y = 314...346, 32 pt): 01 REFRACÇÃO | 02 CÁUSTICA
-            HStack(spacing: LRTheme.gutter) {
+            // Row 1 (y = 314...346, 32 pt): 01 REFRACÇÃO | 02 CÁUSTICA | 03 PROJECÇÃO
+            HStack(spacing: 8) {
                 ForEach(LensMode.allCases) { mode in
                     let isSelected = vm.selectedMode == mode
                     Button { vm.selectMode(mode) } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Text(mode.code)
-                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 8, weight: .bold, design: .monospaced))
                                 .foregroundColor(isSelected ? .white : LRTheme.inkMuted)
-                                .padding(.horizontal, 4).padding(.vertical, 2)
+                                .padding(.horizontal, 3.5).padding(.vertical, 2)
                                 .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(isSelected ? LRTheme.rayVermilion : LRTheme.recess))
                             Text(mode.title.uppercased())
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .tracking(0.5)
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .tracking(0.25)
                                 .foregroundColor(isSelected ? LRTheme.ink : LRTheme.inkSoft)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 8)
-                        .frame(width: LRTheme.twoColWidth, height: 32)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isSelected ? LRTheme.card : LRTheme.recess.opacity(0.7)))
                         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isSelected ? LRTheme.ink : LRTheme.hairlineStrong, lineWidth: isSelected ? 1.15 : 0.75))
                     }

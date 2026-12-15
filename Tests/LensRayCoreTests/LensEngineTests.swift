@@ -71,4 +71,26 @@ final class LensEngineTests: XCTestCase {
         let maxLuma = stride(from: 0, to: bytes.count, by: 4).map { bytes[$0] }.max() ?? 0
         XCTAssertGreaterThan(maxLuma, 140, "A projecção cáustica deve produzir zonas luminosas visíveis")
     }
+
+    func testMagicWindowProjectionSolvesPoissonAndFocusesLight() throws {
+        let srcURL = try makeCheckerPhoto(width: 160, height: 120)
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("lensray-proj-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: srcURL)
+            try? FileManager.default.removeItem(at: outDir)
+        }
+
+        let res = try LensEngine.zap(url: srcURL, mode: .projection, curvature: .dune, seed: 0xCAFE, outputDirectory: outDir)
+        XCTAssertEqual(res.width, 160)
+        XCTAssertEqual(res.height, 120)
+        XCTAssertTrue(res.outputURL.lastPathComponent.contains("-magic-cafe"))
+
+        let outImg = try XCTUnwrap(LensEngine.loadOrientedImage(from: res.outputURL))
+        let bytes = extractBytes(outImg)
+        let lumas = stride(from: 0, to: bytes.count, by: 4).map { Int(bytes[$0]) }
+        let maxL = lumas.max() ?? 0
+        let minL = lumas.min() ?? 255
+        XCTAssertGreaterThan(maxL - minL, 60, "A projecção solar (Magic Window) deve produzir contraste nítido entre zonas de luz focada e sombra")
+    }
 }

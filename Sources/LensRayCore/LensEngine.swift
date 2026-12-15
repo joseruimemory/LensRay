@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 public enum LensMode: String, CaseIterable, Identifiable, Sendable {
     case refraction
     case caustic
+    case projection
 
     public var id: String { rawValue }
 
@@ -13,6 +14,7 @@ public enum LensMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .refraction: return "01"
         case .caustic: return "02"
+        case .projection: return "03"
         }
     }
 
@@ -20,13 +22,15 @@ public enum LensMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .refraction: return "Refracção"
         case .caustic: return "Cáustica"
+        case .projection: return "Projecção"
         }
     }
 
     public var shortSpec: String {
         switch self {
         case .refraction: return "01 · Refracção — vidro livre h(x,y)"
-        case .caustic: return "02 · Cáustica — projecção ótica T(x)"
+        case .caustic: return "02 · Cáustica — Fresnel + Gaussiana"
+        case .projection: return "03 · Projecção — Magic Window inversa"
         }
     }
 }
@@ -352,6 +356,8 @@ public enum LensEngine {
             outPixels = renderRefraction(src: src, width: w, height: h, field: field)
         case .caustic:
             outPixels = renderCausticProjection(src: src, width: w, height: h, field: field)
+        case .projection:
+            outPixels = renderMagicWindowProjection(src: src, width: w, height: h, curvature: curvature, seed: seed)
         }
 
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -418,78 +424,210 @@ public enum LensEngine {
         return out
     }
 
-    /// Modo 02 — CÁUSTICA: projecção direta de fotões (forward ray-splatting 2×2) através de h(x, y).
-    /// Concentra raios da fotografia em dobras e cúspides luminosas reais onde det DT(x) -> 0.
+    @inline(__always)
+    private static func fresnelTransmission(slopeX: Double, slopeY: Double, ior: Double) -> Double {
+        let invLen = 1.0 / sqrt(slopeX * slopeX + slopeY * slopeY + 1.0)
+        let cosI = max(0.05, invLen)
+        let eta = 1.0 / ior
+        let sinT2 = eta * eta * max(0.0, 1.0 - cosI * cosI)
+        if sinT2 >= 1.0 { return 0.15 }
+        let cosT = sqrt(1.0 - sinT2)
+        let rs = (eta * cosI - cosT) / max(0.0001, eta * cosI + cosT)
+        let rp = (cosI - eta * cosT) / max(0.0001, cosI + eta * cosT)
+        return max(0.15, 1.0 - 0.5 * (rs * rs + rp * rp))
+    }
+
+    @inline(__always)
+    private static func causticToneMap(_ linear: Double) -> UInt8 {
+        let x = max(0.0, linear)
+        let mapped = x / (1.0 + max(0.0, x - 1.0) * 0.72)
+        let clamped = min(max(mapped, 0.0), 1.0)
+        let srgb = clamped <= 0.0031308 ? (12.92 * clamped) : (1.055 * pow(clamped, 1.0 / 2.4) - 0.055)
+        return UInt8(max(0, min(255, Int((srgb * 255.0).rounded()))))
+    }
+
+    /// Modo 02 — CÁUSTICA: raios sub-píxel jittered + Fresnel + dispersão de Cauchy + splat Gaussiano 3×3 + tone-map fílmico.
     private static func renderCausticProjection(src: [UInt8], width w: Int, height h: Int, field: FreeformLensField) -> [UInt8] {
-        var accR = [Float](repeating: 0, count: w * h)
-        var accG = [Float](repeating: 0, count: w * h)
-        var accB = [Float](repeating: 0, count: w * h)
+        var accR = [Double](repeating: 0, count: w * h)
+        var accG = [Double](repeating: 0, count: w * h)
+        var accB = [Double](repeating: 0, count: w * h)
 
         let invW = 1.0 / Double(max(1, w))
         let invH = 1.0 / Double(max(1, h))
         let scale = Double(min(w, h))
-        let beta = field.causticGain * scale * 5.0
-        let maxX = Double(w - 1)
-        let maxY = Double(h - 1)
-        let subOffsets: [(Double, Double)] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
-        let rayWeight: Float = 0.25
+        let beta = field.causticGain * scale * 5.2
+
+        @inline(__always)
+        func gaussianSplat(_ tx: Double, _ ty: Double, _ cr: Double, _ cg: Double, _ cb: Double) {
+            let cx = Int(tx.rounded())
+            let cy = Int(ty.rounded())
+            for oy in -1...1 {
+                let py = cy + oy
+                if py < 0 || py >= h { continue }
+                let dy = Double(py) - ty
+                let dy2 = dy * dy
+                let rowOff = py * w
+                for ox in -1...1 {
+                    let px = cx + ox
+                    if px < 0 || px >= w { continue }
+                    let dx = Double(px) - tx
+                    let wt = exp(-0.85 * (dx * dx + dy2))
+                    let idx = rowOff + px
+                    accR[idx] += cr * wt
+                    accG[idx] += cg * wt
+                    accB[idx] += cb * wt
+                }
+            }
+        }
+
+        @inline(__always)
+        func hash2(_ x: Int, _ y: Int, _ s: Int) -> Double {
+            var v = UInt64(bitPattern: Int64(x &* 374761393 &+ y &* 668265263 &+ s &* 1442695041))
+            v = (v ^ (v >> 13)) &* 1274126177
+            return Double((v ^ (v >> 16)) & 0xFFFF) / 65535.0
+        }
+
+        let subSamples = 2
+        let normFactor = 1.0 / (Double(subSamples) * 3.1)
 
         for y in 0..<h {
             let rowBase = y * w * 4
             for x in 0..<w {
                 let idx = rowBase + x * 4
-                // Converte para energia linear aproximada (γ = 2) para soma física correcta de fotões
-                let sr = Float(src[idx]) * (1.0 / 255.0)
-                let sg = Float(src[idx + 1]) * (1.0 / 255.0)
-                let sb = Float(src[idx + 2]) * (1.0 / 255.0)
-                let linR = (sr * sr + 0.015) * rayWeight
-                let linG = (sg * sg + 0.015) * rayWeight
-                let linB = (sb * sb + 0.015) * rayWeight
+                let sr = pow(Double(src[idx]) / 255.0, 2.0) * normFactor
+                let sg = pow(Double(src[idx + 1]) / 255.0, 2.0) * normFactor
+                let sb = pow(Double(src[idx + 2]) / 255.0, 2.0) * normFactor
 
-                for (ox, oy) in subOffsets {
-                    let px = Double(x) + ox
-                    let py = Double(y) + oy
+                for s in 0..<subSamples {
+                    let px = Double(x) + (Double(s) + hash2(x, y, s)) / Double(subSamples)
+                    let py = Double(y) + hash2(y, x, s + 7)
                     let g = field.evalGradient(u: px * invW, v: py * invH)
-                    let tx = px + g.hx * beta
-                    let ty = py + g.hy * beta
-                    if tx < 0 || tx >= maxX || ty < 0 || ty >= maxY { continue }
-
-                    let ix = Int(tx)
-                    let iy = Int(ty)
-                    let fx = Float(tx - Double(ix))
-                    let fy = Float(ty - Double(iy))
-                    let w00 = (1.0 - fx) * (1.0 - fy)
-                    let w10 = fx * (1.0 - fy)
-                    let w01 = (1.0 - fx) * fy
-                    let w11 = fx * fy
-
-                    let p00 = iy * w + ix
-                    let p10 = p00 + 1
-                    let p01 = p00 + w
-                    let p11 = p01 + 1
-
-                    accR[p00] += linR * w00; accG[p00] += linG * w00; accB[p00] += linB * w00
-                    accR[p10] += linR * w10; accG[p10] += linG * w10; accB[p10] += linB * w10
-                    accR[p01] += linR * w01; accG[p01] += linG * w01; accB[p01] += linB * w01
-                    accR[p11] += linR * w11; accG[p11] += linG * w11; accB[p11] += linB * w11
+                    let tr = fresnelTransmission(slopeX: g.hx * 0.25, slopeY: g.hy * 0.25, ior: 1.51)
+                    let flux = tr * tr
+                    let dx = g.hx * beta
+                    let dy = g.hy * beta
+                    gaussianSplat(px + dx * 0.95, py + dy * 0.95, sr * flux, 0, 0)
+                    gaussianSplat(px + dx, py + dy, 0, sg * flux, 0)
+                    gaussianSplat(px + dx * 1.06, py + dy * 1.06, 0, 0, sb * flux)
                 }
             }
         }
 
-        // Tone-mapping ótico suave (preserva o brilho nítido das cúspides cáusticas sem estourar o branco)
         var out = [UInt8](repeating: 255, count: w * h * 4)
         for p in 0..<(w * h) {
-            let rLin = Double(accR[p])
-            let gLin = Double(accG[p])
-            let bLin = Double(accB[p])
-            // Curva fílmica de compressão de altas-luzes (shoulder suave para cáusticas > 1.0)
-            let rMapped = sqrt(rLin / (1.0 + 0.42 * rLin))
-            let gMapped = sqrt(gLin / (1.0 + 0.42 * gLin))
-            let bMapped = sqrt(bLin / (1.0 + 0.42 * bLin))
             let o = p * 4
-            out[o]     = UInt8(max(0, min(255, Int((rMapped * 255.0).rounded()))))
-            out[o + 1] = UInt8(max(0, min(255, Int((gMapped * 255.0).rounded()))))
-            out[o + 2] = UInt8(max(0, min(255, Int((bMapped * 255.0).rounded()))))
+            out[o]     = causticToneMap(accR[p] * 1.42)
+            out[o + 1] = causticToneMap(accG[p] * 1.42)
+            out[o + 2] = causticToneMap(accB[p] * 1.45)
+            out[o + 3] = 255
+        }
+        return out
+    }
+
+    /// Modo 03 — PROJECÇÃO (Magic Window): resolve potencial inverso de Poisson ∇²φ = (1 - I)
+    /// e projecta luz solar pura através da lente transparente esculpida sobre uma parede escura!
+    private static func renderMagicWindowProjection(src: [UInt8], width w: Int, height h: Int, curvature: LensCurvature, seed: UInt64) -> [UInt8] {
+        let gridW = 140
+        let gridH = max(48, Int((Double(gridW) * Double(h) / Double(max(1, w))).rounded()))
+        let gCount = gridW * gridH
+        var target = [Double](repeating: 0, count: gCount)
+        var meanLuma = 0.0
+
+        for gy in 0..<gridH {
+            let sy = min(h - 1, Int((Double(gy) + 0.5) / Double(gridH) * Double(h)))
+            for gx in 0..<gridW {
+                let sx = min(w - 1, Int((Double(gx) + 0.5) / Double(gridW) * Double(w)))
+                let p = (sy * w + sx) * 4
+                let luma = (0.299 * Double(src[p]) + 0.587 * Double(src[p + 1]) + 0.114 * Double(src[p + 2])) / 255.0
+                let shaped = 0.08 + 0.92 * pow(luma, 1.35)
+                target[gy * gridW + gx] = shaped
+                meanLuma += shaped
+            }
+        }
+        meanLuma = max(0.05, meanLuma / Double(gCount))
+        for i in 0..<gCount { target[i] /= meanLuma }
+
+        var phi = [Double](repeating: 0, count: gCount)
+        let omega = 1.65
+        let iterations = curvature == .wave ? 32 : (curvature == .dune ? 56 : 78)
+        for _ in 0..<iterations {
+            for color in 0..<2 {
+                for y in 1..<(gridH - 1) {
+                    let row = y * gridW
+                    let startX = 1 + ((y + color) & 1)
+                    for x in stride(from: startX, to: gridW - 1, by: 2) {
+                        let idx = row + x
+                        let avg = 0.25 * (phi[idx - 1] + phi[idx + 1] + phi[idx - gridW] + phi[idx + gridW])
+                        let rhs = (1.0 - target[idx]) * 0.25
+                        phi[idx] = phi[idx] + omega * ((avg - rhs) - phi[idx])
+                    }
+                }
+            }
+            for x in 0..<gridW {
+                phi[x] = phi[gridW + x]
+                phi[(gridH - 1) * gridW + x] = phi[(gridH - 2) * gridW + x]
+            }
+            for y in 0..<gridH {
+                phi[y * gridW] = phi[y * gridW + 1]
+                phi[y * gridW + gridW - 1] = phi[y * gridW + gridW - 2]
+            }
+        }
+
+        var rng = LensRNG(seed: seed)
+        let ripplePhase = rng.range(0, 2.0 * .pi)
+        let rippleAmp = curvature == .wave ? 0.55 : (curvature == .dune ? 0.28 : 0.14)
+
+        var flux = [Double](repeating: 0.0, count: w * h)
+        let dispGain = (curvature == .wave ? 1.55 : (curvature == .dune ? 1.25 : 1.05)) * (Double(w) / Double(gridW))
+        let scaleX = Double(gridW - 2) / Double(max(1, w))
+        let scaleY = Double(gridH - 2) / Double(max(1, h))
+
+        @inline(__always)
+        func samplePhi(_ gx: Double, _ gy: Double) -> Double {
+            let cx = min(max(gx, 0.0), Double(gridW - 1))
+            let cy = min(max(gy, 0.0), Double(gridH - 1))
+            let x0 = Int(cx), y0 = Int(cy)
+            let x1 = min(x0 + 1, gridW - 1), y1 = min(y0 + 1, gridH - 1)
+            let fx = cx - Double(x0), fy = cy - Double(y0)
+            let v00 = phi[y0 * gridW + x0]
+            let v10 = phi[y0 * gridW + x1]
+            let v01 = phi[y1 * gridW + x0]
+            let v11 = phi[y1 * gridW + x1]
+            return (v00 * (1 - fx) + v10 * fx) * (1 - fy) + (v01 * (1 - fx) + v11 * fx) * fy
+        }
+
+        for y in 0..<h {
+            for x in 0..<w {
+                for sy in 0..<2 {
+                    for sx in 0..<2 {
+                        let px = Double(x) + (Double(sx) + 0.5) * 0.5
+                        let py = Double(y) + (Double(sy) + 0.5) * 0.5
+                        let gx = px * scaleX + 0.5
+                        let gy = py * scaleY + 0.5
+                        let dphidx = samplePhi(gx + 0.5, gy) - samplePhi(gx - 0.5, gy)
+                        let dphidy = samplePhi(gx, gy + 0.5) - samplePhi(gx, gy - 0.5)
+                        let tx = px + dphidx * dispGain + sin(py * 0.03 + ripplePhase) * rippleAmp
+                        let ty = py + dphidy * dispGain + cos(px * 0.03 - ripplePhase) * rippleAmp
+                        let ix = Int(floor(tx)), iy = Int(floor(ty))
+                        let fx = tx - Double(ix), fy = ty - Double(iy)
+                        let energy = 0.25 * fresnelTransmission(slopeX: dphidx * 0.3, slopeY: dphidy * 0.3, ior: 1.49)
+                        if ix >= 0, ix < w, iy >= 0, iy < h { flux[iy * w + ix] += energy * (1 - fx) * (1 - fy) }
+                        if ix + 1 >= 0, ix + 1 < w, iy >= 0, iy < h { flux[iy * w + ix + 1] += energy * fx * (1 - fy) }
+                        if ix >= 0, ix < w, iy + 1 >= 0, iy + 1 < h { flux[(iy + 1) * w + ix] += energy * (1 - fx) * fy }
+                        if ix + 1 >= 0, ix + 1 < w, iy + 1 >= 0, iy + 1 < h { flux[(iy + 1) * w + ix + 1] += energy * fx * fy }
+                    }
+                }
+            }
+        }
+
+        var out = [UInt8](repeating: 255, count: w * h * 4)
+        let gain = curvature == .crystal ? 0.92 : 0.80
+        for p in 0..<(w * h) {
+            let f = flux[p] * gain
+            let o = p * 4
+            out[o]     = causticToneMap(0.014 + f * 1.06)
+            out[o + 1] = causticToneMap(0.018 + f * 0.99)
+            out[o + 2] = causticToneMap(0.024 + f * 0.88)
             out[o + 3] = 255
         }
         return out
@@ -503,7 +641,7 @@ public enum LensEngine {
     ) -> URL {
         let dir = directory ?? sourceURL.deletingLastPathComponent()
         let base = sourceURL.deletingPathExtension().lastPathComponent
-        let tag = mode == .refraction ? "lens" : "caustic"
+        let tag = mode == .refraction ? "lens" : (mode == .caustic ? "caustic" : "magic")
         let hex = String(format: "%04x", UInt16(truncatingIfNeeded: seed))
         let first = dir.appendingPathComponent("\(base)-\(tag)-\(hex).jpg")
         if !FileManager.default.fileExists(atPath: first.path) { return first }

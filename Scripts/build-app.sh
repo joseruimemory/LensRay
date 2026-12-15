@@ -12,10 +12,14 @@ cp -f "$BIN/LensRayApp" "$APP/Contents/MacOS/LensRay"
 cp -f Resources/Info.plist "$APP/Contents/Info.plist"
 
 if [ -d Resources/PrivateIcons/AppIcon.icon ]; then
-  xcrun actool Resources/PrivateIcons/AppIcon.icon --compile "$APP/Contents/Resources" --platform macosx \
+  xcrun actool "$PWD/Resources/PrivateIcons/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --platform macosx \
     --minimum-deployment-target 14.0 --app-icon AppIcon \
-    --output-partial-info-plist "$(mktemp -d)/partial.plist" >/dev/null
+    --output-partial-info-plist "$(mktemp -d)/partial.plist" >/dev/null || true
+fi
+if [ -f Resources/PrivateIcons/AppIcon.icns ]; then
   cp -f Resources/PrivateIcons/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+fi
+if [ -f Resources/PrivateIcons/AppIconOpen_Light.png ]; then
   cp -f Resources/PrivateIcons/AppIconOpen_Light.png Resources/PrivateIcons/AppIconOpen_Dark.png "$APP/Contents/Resources/"
 fi
 

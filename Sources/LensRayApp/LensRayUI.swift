@@ -1,5 +1,7 @@
 import AVFoundation
 import AppKit
+import Carbon.HIToolbox
+import ImageIO
 import LensRayCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -57,6 +59,7 @@ enum LRTheme {
     static let windowHeight: CGFloat = 480
 }
 
+#if DEBUG
 @Observable
 @MainActor
 final class LRGridDebug {
@@ -96,6 +99,7 @@ struct LRDebugGridOverlay: View {
         }
     }
 }
+#endif
 
 enum LRGrainCache {
     static let tile256: NSImage = {
@@ -217,6 +221,7 @@ final class LRSoundEngine {
     private let format: AVAudioFormat
     private var isSetup = false
     private var bufferCache: [String: AVAudioPCMBuffer] = [:]
+    private var idleStopTask: Task<Void, Never>?
     var isMuted: Bool = false
 
     private init() { self.format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)! }
@@ -232,16 +237,30 @@ final class LRSoundEngine {
             isSetup = true
         }
         if !engine.isRunning { try? engine.start() }
+        guard engine.isRunning else { return }
         for p in players where !p.isPlaying { p.play() }
+    }
+
+    private func scheduleIdleStop() {
+        idleStopTask?.cancel()
+        idleStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            for p in self.players { p.stop() }
+            if self.engine.isRunning { self.engine.stop() }
+        }
     }
 
     private func playCached(_ key: String, build: () -> AVAudioPCMBuffer) {
         guard !isMuted else { return }
+        idleStopTask?.cancel()
         ensureStarted()
+        guard engine.isRunning else { return }
         let buffer = bufferCache[key] ?? { let b = build(); bufferCache[key] = b; return b }()
         let player = players[nextPlayerIndex]
         nextPlayerIndex = (nextPlayerIndex + 1) % players.count
         player.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+        scheduleIdleStop()
     }
 
     func playArm() { playCached("arm") { Self.makeArmBuffer(format: self.format) } }
@@ -375,8 +394,17 @@ struct LensHistoryEntry: Identifiable {
 @Observable
 @MainActor
 final class LensRayViewModel {
-    var selectedMode: LensMode = .refraction {
+    private enum PrefKey {
+        static let mode = "lensray.mode"
+        static let curvature = "lensray.curvature"
+        static let muted = "lensray.muted"
+        static let lifetime = "lensray.lifetime"
+    }
+
+    var selectedMode: LensMode {
         didSet {
+            guard oldValue != selectedMode else { return }
+            UserDefaults.standard.set(selectedMode.rawValue, forKey: PrefKey.mode)
             let pitch: Double = switch selectedMode {
             case .refraction: 1.08
             case .caustic: 0.96
@@ -384,68 +412,140 @@ final class LensRayViewModel {
             }
             LRSoundEngine.shared.playClick(pitch: pitch)
             DesktopLensGun.shared.refreshHUD()
+            if currentOutputURL != nil { needsZap = true }
         }
     }
-    var selectedCurvature: LensCurvature = .dune {
+    var selectedCurvature: LensCurvature {
         didSet {
+            guard oldValue != selectedCurvature else { return }
+            UserDefaults.standard.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
             LRSoundEngine.shared.playClick(pitch: selectedCurvature.sonicPitchMultiplier)
             DesktopLensGun.shared.refreshHUD()
+            if currentOutputURL != nil { needsZap = true }
         }
     }
-    var isMuted: Bool = false {
-        didSet { LRSoundEngine.shared.isMuted = isMuted }
+    var isMuted: Bool {
+        didSet {
+            guard oldValue != isMuted else { return }
+            UserDefaults.standard.set(isMuted, forKey: PrefKey.muted)
+            LRSoundEngine.shared.isMuted = isMuted
+        }
     }
 
     var sourceURL: URL?
     var originalPreview: NSImage?
     var currentOutputURL: URL?
+    var currentMode: LensMode?
+    var currentCurvature: LensCurvature?
     var savedURL: URL?
     var currentPreview: NSImage?
     var currentSeedHex: String?
     var history: [LensHistoryEntry] = []
     var isZapping: Bool = false
+    var needsZap: Bool = false
+    var peekingOriginal: Bool = false
     var showChamberFlash: Bool = false
     var flashID = UUID()
     var statusBanner: String?
-    var lifetimeLenses: Int = UserDefaults.standard.integer(forKey: "lensray.lifetime")
+    var lifetimeLenses: Int = UserDefaults.standard.integer(forKey: PrefKey.lifetime)
+
+    private var zapGeneration: UInt64 = 0
+    private var currentZapTask: Task<Void, Never>?
+    private var flashTask: Task<Void, Never>?
+    private var spaceMonitor: Any?
 
     private let sessionFolder: URL = {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("LensRay-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            try? FileManager.default.removeItem(at: dir)
+        }
         return dir
     }()
 
-    var canZap: Bool { sourceURL != nil && !isZapping }
+    init() {
+        let ud = UserDefaults.standard
+        let savedMode = ud.string(forKey: PrefKey.mode).flatMap(LensMode.init(rawValue:)) ?? .refraction
+        let savedCurv = ud.string(forKey: PrefKey.curvature).flatMap(LensCurvature.init(rawValue:)) ?? .dune
+        let savedMuted = ud.bool(forKey: PrefKey.muted)
+        self.selectedMode = savedMode
+        self.selectedCurvature = savedCurv
+        self.isMuted = savedMuted
+        LRSoundEngine.shared.isMuted = savedMuted
+    }
+
+    func installSpaceMonitor() {
+        guard spaceMonitor == nil else { return }
+        spaceMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  Int(event.keyCode) == kVK_Space,
+                  event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+                  !DesktopLensGun.shared.aiming,
+                  NSApp.keyWindow?.canBecomeMain == true,
+                  !(NSApp.keyWindow?.firstResponder is NSTextView),
+                  self.currentOutputURL != nil else { return event }
+            self.togglePeekOriginal()
+            return nil
+        }
+    }
+
+    var canZap: Bool { sourceURL != nil }
+
+    func togglePeekOriginal() {
+        guard currentOutputURL != nil else { return }
+        peekingOriginal.toggle()
+        LRSoundEngine.shared.playClick(pitch: peekingOriginal ? 0.92 : 1.06)
+    }
 
     func selectCurvature(_ c: LensCurvature) {
         selectedCurvature = c
-        if sourceURL != nil { zapCurrent() }
     }
 
     func selectMode(_ m: LensMode) {
         selectedMode = m
-        if sourceURL != nil { zapCurrent() }
     }
 
-    func loadSourceURL(_ url: URL, autoFire: Bool = true) {
-        guard let ut = UTType(filenameExtension: url.pathExtension), ut.conforms(to: .image) else {
+    func loadSourceURL(_ url: URL) {
+        guard url.isFileURL,
+              let ut = UTType(filenameExtension: url.pathExtension),
+              ut.conforms(to: .image) else {
             statusBanner = "Ficheiro não é imagem"
             return
         }
+        currentZapTask?.cancel()
+        currentZapTask = nil
+        flashTask?.cancel()
+        flashTask = nil
+        zapGeneration &+= 1
+        isZapping = false
+        needsZap = false
+        peekingOriginal = false
+        showChamberFlash = false
+
+        cleanupSessionFolder(keeping: [url])
         sourceURL = url
-        originalPreview = NSImage(contentsOf: url)
+        originalPreview = Self.makeOrientedPreview(url: url, maxPixels: 1400)
         history = []
         currentOutputURL = nil
+        currentMode = nil
+        currentCurvature = nil
         savedURL = nil
         currentPreview = nil
         currentSeedHex = nil
         statusBanner = nil
-        if autoFire { zapCurrent() }
+        LRSoundEngine.shared.playClick(pitch: 1.04)
     }
 
     func zapCurrent() {
-        guard let url = sourceURL, !isZapping else { return }
+        guard let url = sourceURL else { return }
+        currentZapTask?.cancel()
+        flashTask?.cancel()
+        zapGeneration &+= 1
+        let myGen = zapGeneration
+
         isZapping = true
+        peekingOriginal = false
+        savedURL = nil
         let mode = selectedMode
         let curv = selectedCurvature
         let seed = LensEngine.randomSeed()
@@ -454,33 +554,47 @@ final class LensRayViewModel {
         LRSoundEngine.shared.playZap(pitch: curv.sonicPitchMultiplier)
         flashID = UUID()
         showChamberFlash = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.showChamberFlash = false }
+        flashTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.showChamberFlash = false
+        }
 
-        Task.detached(priority: .userInitiated) {
+        currentZapTask = Task.detached(priority: .userInitiated) {
             do {
                 let res = try LensEngine.zap(url: url, mode: mode, curvature: curv, seed: seed, outputDirectory: outDir)
                 let preview = NSImage(contentsOf: res.outputURL)
+                let thumb = Self.makeThumbnail(url: res.outputURL, maxPixels: 240)
                 await MainActor.run {
+                    guard !Task.isCancelled, myGen == self.zapGeneration else {
+                        try? FileManager.default.removeItem(at: res.outputURL)
+                        return
+                    }
                     let entry = LensHistoryEntry(
                         outputURL: res.outputURL,
                         seedHex: res.seedHex,
                         mode: res.mode,
                         curvature: res.curvature,
-                        preview: preview
+                        preview: thumb ?? preview
                     )
                     self.history.insert(entry, at: 0)
-                    if self.history.count > 12 { self.history.removeLast() }
+                    self.trimHistoryAndEvictTempFiles()
                     self.currentOutputURL = res.outputURL
+                    self.currentMode = res.mode
+                    self.currentCurvature = res.curvature
                     self.savedURL = nil
                     self.currentPreview = preview
                     self.currentSeedHex = res.seedHex
+                    self.needsZap = false
+                    self.peekingOriginal = false
                     self.lifetimeLenses += 1
-                    UserDefaults.standard.set(self.lifetimeLenses, forKey: "lensray.lifetime")
+                    UserDefaults.standard.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
                     self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
                     self.isZapping = false
                 }
             } catch {
                 await MainActor.run {
+                    guard !Task.isCancelled, myGen == self.zapGeneration else { return }
                     self.statusBanner = error.localizedDescription
                     self.isZapping = false
                 }
@@ -488,48 +602,110 @@ final class LensRayViewModel {
         }
     }
 
+    private func trimHistoryAndEvictTempFiles() {
+        let sessionPath = sessionFolder.standardizedFileURL.path
+        while history.count > 12 {
+            let evicted = history.removeLast()
+            let p = evicted.outputURL.standardizedFileURL.path
+            if p.hasPrefix(sessionPath),
+               evicted.outputURL != currentOutputURL,
+               evicted.outputURL != sourceURL {
+                try? FileManager.default.removeItem(at: evicted.outputURL)
+            }
+        }
+    }
+
+    nonisolated private static func makeOrientedPreview(url: URL, maxPixels: Int) -> NSImage? {
+        if let thumb = makeThumbnail(url: url, maxPixels: maxPixels) {
+            return thumb
+        }
+        if let cg = LensEngine.loadOrientedImage(from: url) {
+            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        }
+        return NSImage(contentsOf: url)
+    }
+
+    nonisolated private static func makeThumbnail(url: URL, maxPixels: Int) -> NSImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
     func zapDesktopURL(_ url: URL, completion: @escaping @MainActor (Result<LensResult, Error>) -> Void) {
+        currentZapTask?.cancel()
+        zapGeneration &+= 1
+        let myGen = zapGeneration
         let mode = selectedMode
         let curv = selectedCurvature
         let seed = LensEngine.randomSeed()
-        Task.detached(priority: .userInitiated) {
+
+        currentZapTask = Task.detached(priority: .userInitiated) {
             do {
-                // No Desktop/Finder grava directamente ao lado do original
+                // No Desktop/Finder guarda directamente ao lado do original
                 let res = try LensEngine.zap(url: url, mode: mode, curvature: curv, seed: seed)
-                let orig = NSImage(contentsOf: url)
+                let orig = Self.makeOrientedPreview(url: url, maxPixels: 1400)
                 let out = NSImage(contentsOf: res.outputURL)
+                let thumb = Self.makeThumbnail(url: res.outputURL, maxPixels: 240)
                 await MainActor.run {
-                    self.sourceURL = url
-                    self.originalPreview = orig
-                    let entry = LensHistoryEntry(
-                        outputURL: res.outputURL,
-                        seedHex: res.seedHex,
-                        mode: res.mode,
-                        curvature: res.curvature,
-                        preview: out
-                    )
-                    self.history.insert(entry, at: 0)
-                    if self.history.count > 12 { self.history.removeLast() }
-                    self.currentOutputURL = res.outputURL
-                    self.savedURL = res.outputURL
-                    self.currentPreview = out
-                    self.currentSeedHex = res.seedHex
-                    self.lifetimeLenses += 1
-                    UserDefaults.standard.set(self.lifetimeLenses, forKey: "lensray.lifetime")
-                    self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
+                    if myGen == self.zapGeneration {
+                        if self.sourceURL != url {
+                            self.cleanupSessionFolder(keeping: [url])
+                            self.history = []
+                        }
+                        self.sourceURL = url
+                        self.originalPreview = orig
+                        let entry = LensHistoryEntry(
+                            outputURL: res.outputURL,
+                            seedHex: res.seedHex,
+                            mode: res.mode,
+                            curvature: res.curvature,
+                            preview: thumb ?? out
+                        )
+                        self.history.insert(entry, at: 0)
+                        self.trimHistoryAndEvictTempFiles()
+                        self.currentOutputURL = res.outputURL
+                        self.currentMode = res.mode
+                        self.currentCurvature = res.curvature
+                        self.savedURL = res.outputURL
+                        self.currentPreview = out
+                        self.currentSeedHex = res.seedHex
+                        self.needsZap = false
+                        self.peekingOriginal = false
+                        self.isZapping = false
+                        self.lifetimeLenses += 1
+                        UserDefaults.standard.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
+                        self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
+                    }
                     completion(.success(res))
                 }
             } catch {
-                await MainActor.run { completion(.failure(error)) }
+                await MainActor.run {
+                    if myGen == self.zapGeneration {
+                        self.isZapping = false
+                    }
+                    completion(.failure(error))
+                }
             }
         }
     }
 
     func selectHistoryItem(_ item: LensHistoryEntry) {
+        let sessionPath = sessionFolder.standardizedFileURL.path
         currentOutputURL = item.outputURL
-        savedURL = item.outputURL.path.hasPrefix(sessionFolder.path) ? nil : item.outputURL
-        currentPreview = item.preview
+        currentMode = item.mode
+        currentCurvature = item.curvature
+        savedURL = item.outputURL.standardizedFileURL.path.hasPrefix(sessionPath) ? nil : item.outputURL
+        currentPreview = NSImage(contentsOf: item.outputURL) ?? item.preview
         currentSeedHex = item.seedHex
+        peekingOriginal = false
+        needsZap = (item.mode != selectedMode || item.curvature != selectedCurvature)
+        LRSoundEngine.shared.playClick(pitch: 1.06)
         statusBanner = "\(item.mode.title) · \(item.seedHex)"
     }
 
@@ -538,18 +714,20 @@ final class LensRayViewModel {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url { loadSourceURL(url, autoFire: true) }
+        if panel.runModal() == .OK, let url = panel.url { loadSourceURL(url) }
     }
 
     func pasteFromClipboard() {
         let pb = NSPasteboard.general
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], let first = urls.first {
-            loadSourceURL(first, autoFire: true); return
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let first = urls.first, first.isFileURL {
+            loadSourceURL(first)
+            return
         }
         if let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation,
            let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-            let tmp = sessionFolder.appendingPathComponent("lensray-clip-\(Int(Date().timeIntervalSince1970)).png")
-            if (try? png.write(to: tmp)) != nil { loadSourceURL(tmp, autoFire: true) }
+            let tmp = sessionFolder.appendingPathComponent("lensray-clip-\(UUID().uuidString.prefix(8).lowercased()).png")
+            if (try? png.write(to: tmp, options: .atomic)) != nil { loadSourceURL(tmp) }
         }
     }
 
@@ -557,8 +735,20 @@ final class LensRayViewModel {
         guard let url = currentOutputURL, let img = NSImage(contentsOf: url) else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.writeObjects([img, url as NSURL])
-        statusBanner = "Copiado para o Clipboard"
+        pb.writeObjects([img])
+        LRSoundEngine.shared.playClick(pitch: 1.15)
+        statusBanner = "Copiado para a área de transferência"
+    }
+
+    private func cleanSaveBaseName(for outputURL: URL) -> String {
+        guard let src = sourceURL else {
+            return outputURL.deletingPathExtension().lastPathComponent
+        }
+        let base = src.deletingPathExtension().lastPathComponent
+        let mode = currentMode ?? selectedMode
+        let tag = mode == .refraction ? "lens" : (mode == .caustic ? "caustic" : "magic")
+        let hex = (currentSeedHex ?? "").replacingOccurrences(of: "#", with: "").lowercased()
+        return hex.isEmpty ? "\(base)-\(tag)" : "\(base)-\(tag)-\(hex)"
     }
 
     func saveCurrent() {
@@ -577,39 +767,67 @@ final class LensRayViewModel {
             return
         }
         let folder = src.deletingLastPathComponent()
-        let base = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
+        let base = cleanSaveBaseName(for: url)
+        let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
         var dest = folder.appendingPathComponent("\(base).\(ext)")
         var n = 2
         while FileManager.default.fileExists(atPath: dest.path) {
             dest = folder.appendingPathComponent("\(base)-\(n).\(ext)")
             n += 1
         }
-        if (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
+        do {
+            let data = try Data(contentsOf: url)
+            try data.write(to: dest, options: .atomic)
             savedURL = dest
             LRSoundEngine.shared.playClick(pitch: 1.12)
             statusBanner = "Guardado: \(dest.lastPathComponent)"
+        } catch {
+            statusBanner = "Erro ao guardar: \(error.localizedDescription)"
         }
     }
 
     func saveCurrentAs() {
         guard let url = currentOutputURL else { return }
+        let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.jpeg]
-        panel.nameFieldStringValue = url.lastPathComponent
+        panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .jpeg]
+        panel.nameFieldStringValue = "\(cleanSaveBaseName(for: url)).\(ext)"
         if panel.runModal() == .OK, let dst = panel.url {
-            try? FileManager.default.removeItem(at: dst)
-            if (try? FileManager.default.copyItem(at: url, to: dst)) != nil {
+            do {
+                let data = try Data(contentsOf: url)
+                try data.write(to: dst, options: .atomic)
                 savedURL = dst
                 LRSoundEngine.shared.playClick(pitch: 1.12)
                 statusBanner = "Guardado: \(dst.lastPathComponent)"
+            } catch {
+                statusBanner = "Erro ao guardar: \(error.localizedDescription)"
             }
         }
     }
 
     func clearChamber() {
-        sourceURL = nil; originalPreview = nil; currentOutputURL = nil; savedURL = nil
-        currentPreview = nil; currentSeedHex = nil; history = []; statusBanner = nil
+        currentZapTask?.cancel()
+        currentZapTask = nil
+        flashTask?.cancel()
+        flashTask = nil
+        zapGeneration &+= 1
+        isZapping = false
+        needsZap = false
+        peekingOriginal = false
+        showChamberFlash = false
+        sourceURL = nil; originalPreview = nil; currentOutputURL = nil; currentMode = nil; currentCurvature = nil
+        savedURL = nil; currentPreview = nil; currentSeedHex = nil; history = []; statusBanner = nil
+        cleanupSessionFolder()
+    }
+
+    func cleanupSessionFolder(keeping keepURLs: [URL] = []) {
+        let fm = FileManager.default
+        let keepPaths = Set(keepURLs.map { $0.standardizedFileURL.path })
+        if let items = try? fm.contentsOfDirectory(at: sessionFolder, includingPropertiesForKeys: nil) {
+            for item in items where !keepPaths.contains(item.standardizedFileURL.path) {
+                try? fm.removeItem(at: item)
+            }
+        }
     }
 }
 
@@ -618,7 +836,7 @@ final class LensRayViewModel {
 struct LensRayView: View {
     @Bindable var vm: LensRayViewModel
     @State private var isDropTargeted = false
-    @State private var peekingOriginal = false
+    @State private var showHistoryPopover = false
 
     var body: some View {
         ZStack {
@@ -631,7 +849,9 @@ struct LensRayView: View {
             .background(LRTheme.chassisGradient)
 
             LRMatteGrainOverlay()
+            #if DEBUG
             LRDebugGridOverlay()
+            #endif
         }
         .frame(width: LRTheme.windowWidth, height: LRTheme.windowHeight)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in handleDrop(providers) }
@@ -647,7 +867,7 @@ struct LensRayView: View {
                 Circle().fill(LRTheme.recess).frame(width: 10, height: 10)
                     .overlay(Circle().strokeBorder(LRTheme.hairlineStrong, lineWidth: 0.75))
                 Circle()
-                    .fill(vm.isZapping ? LRTheme.rayVermilion : (vm.currentOutputURL != nil ? LRTheme.plasmaMint : (vm.sourceURL != nil ? LRTheme.rayAmber : LRTheme.inkMuted.opacity(0.45))))
+                    .fill(vm.isZapping ? LRTheme.rayVermilion : (vm.needsZap ? LRTheme.rayAmber : (vm.currentOutputURL != nil ? LRTheme.plasmaMint : (vm.sourceURL != nil ? LRTheme.rayAmber : LRTheme.inkMuted.opacity(0.45)))))
                     .frame(width: 5.5, height: 5.5)
             }
 
@@ -712,7 +932,7 @@ struct LensRayView: View {
 
     private var emptyChamber: some View {
         VStack(spacing: 14) {
-            // Mira de lente freeform (curvas óticas concêntricas descentradas)
+            // Mira de lente freeform (curvas ópticas concêntricas descentradas)
             ZStack {
                 Circle()
                     .strokeBorder(isDropTargeted ? LRTheme.rayAmber : LRTheme.hairlineStrong, lineWidth: 1)
@@ -762,7 +982,7 @@ struct LensRayView: View {
     private var artworkStage: some View {
         VStack(spacing: 0) {
             ZStack {
-                let shown = peekingOriginal ? vm.originalPreview : (vm.currentPreview ?? vm.originalPreview)
+                let shown = vm.peekingOriginal ? vm.originalPreview : (vm.currentPreview ?? vm.originalPreview)
                 if let img = shown {
                     let imgView = Image(nsImage: img)
                         .resizable()
@@ -772,7 +992,7 @@ struct LensRayView: View {
                         .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                         .padding(14)
 
-                    if let outURL = vm.currentOutputURL, !peekingOriginal {
+                    if let outURL = vm.currentOutputURL, !vm.peekingOriginal {
                         imgView.draggable(outURL)
                     } else {
                         imgView
@@ -781,14 +1001,25 @@ struct LensRayView: View {
 
                 VStack {
                     HStack {
-                        if let seedHex = vm.currentSeedHex {
-                            Text(peekingOriginal ? "ORIGINAL" : "\(vm.selectedMode.code) · \(seedHex)")
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(Capsule().fill(Color.black.opacity(0.68)))
-                        }
+                        let badgeText: String = {
+                            if vm.currentOutputURL == nil || vm.peekingOriginal { return "ORIGINAL" }
+                            let code = (vm.currentMode ?? vm.selectedMode).code
+                            if let seedHex = vm.currentSeedHex { return "\(code) · \(seedHex)" }
+                            return code
+                        }()
+                        Text(badgeText)
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Capsule().fill(Color.black.opacity(0.68)))
                         Spacer()
+                        if vm.needsZap && !vm.peekingOriginal {
+                            Text("ALTERADO → ZAP")
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(.black)
+                                .padding(.horizontal, 7).padding(.vertical, 4)
+                                .background(Capsule().fill(LRTheme.rayAmber))
+                        }
                     }
                     Spacer()
                 }
@@ -797,35 +1028,7 @@ struct LensRayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if vm.history.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(vm.history) { item in
-                            let isCurrent = (item.outputURL == vm.currentOutputURL)
-                            Button { vm.selectHistoryItem(item) } label: {
-                                ZStack(alignment: .bottom) {
-                                    if let p = item.preview {
-                                        Image(nsImage: p).resizable().aspectRatio(contentMode: .fill)
-                                            .frame(width: 40, height: 40)
-                                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                    }
-                                    Text(item.seedHex)
-                                        .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 3)
-                                        .background(Color.black.opacity(0.72))
-                                }
-                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(isCurrent ? LRTheme.rayVermilion : LRTheme.hairlineStrong, lineWidth: isCurrent ? 1.8 : 0.75))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-                }
-            }
-
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text(vm.sourceURL?.lastPathComponent ?? "")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(LRTheme.inkSoft)
@@ -833,10 +1036,55 @@ struct LensRayView: View {
 
                 Spacer(minLength: 4)
 
-                Button { peekingOriginal.toggle() } label: {
-                    Text(peekingOriginal ? "LENTE" : "ORIG").font(.system(size: 9, weight: .semibold, design: .monospaced))
+                Button { showHistoryPopover.toggle() } label: {
+                    Image(systemName: "clock.arrow.circlepath")
                 }
-                .buttonStyle(LRKeycapButtonStyle(isActive: peekingOriginal, isCompact: true))
+                .buttonStyle(LRKeycapButtonStyle(isActive: showHistoryPopover, isCompact: true))
+                .disabled(vm.history.count <= 1)
+                .help("Histórico de disparos (\(vm.history.count))")
+                .popover(isPresented: $showHistoryPopover, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("HISTÓRICO · \(vm.history.count) SEEDS")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundColor(LRTheme.inkMuted)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(vm.history) { item in
+                                    let isCurrent = (item.outputURL == vm.currentOutputURL)
+                                    Button {
+                                        vm.selectHistoryItem(item)
+                                        showHistoryPopover = false
+                                    } label: {
+                                        ZStack(alignment: .bottom) {
+                                            if let p = item.preview {
+                                                Image(nsImage: p).resizable().aspectRatio(contentMode: .fill)
+                                                    .frame(width: 48, height: 48)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                            }
+                                            Text(item.seedHex)
+                                                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 3)
+                                                .background(Color.black.opacity(0.72))
+                                        }
+                                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(isCurrent ? LRTheme.rayVermilion : LRTheme.hairlineStrong, lineWidth: isCurrent ? 1.8 : 0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: 280)
+                    }
+                    .padding(10)
+                }
+
+                Button { vm.togglePeekOriginal() } label: {
+                    Text(vm.peekingOriginal ? "LENTE" : "ORIG").font(.system(size: 9, weight: .semibold, design: .monospaced))
+                }
+                .buttonStyle(LRKeycapButtonStyle(isActive: vm.peekingOriginal, isCompact: true))
+                .disabled(vm.currentOutputURL == nil)
+                .help("Comparar com original (Espaço)")
 
                 Button { vm.copyCurrentToClipboard() } label: { Image(systemName: "doc.on.doc") }
                     .buttonStyle(LRKeycapButtonStyle(isCompact: true))
@@ -852,7 +1100,7 @@ struct LensRayView: View {
 
                 Button { vm.clearChamber() } label: { Image(systemName: "xmark") }
                     .buttonStyle(LRKeycapButtonStyle(isCompact: true))
-                    .help("Limpar câmara")
+                    .help("Limpar câmara (⌘⌫)")
             }
             .padding(.horizontal, LRTheme.margin)
             .frame(height: 40)
@@ -937,11 +1185,23 @@ struct LensRayView: View {
     private var triggerDeck: some View {
         HStack(spacing: LRTheme.gutter) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(vm.statusBanner != nil ? "ÓPTICA" : "LENTES")
+                let headerText: String = vm.needsZap
+                    ? "PARÂMETROS ALTERADOS"
+                    : (vm.sourceURL != nil && vm.currentOutputURL == nil
+                        ? "ARMADO"
+                        : (vm.statusBanner != nil ? "ÓPTICA" : "LENTES"))
+                let bodyText: String = vm.needsZap
+                    ? "Carrega ZAP (⌘↩)"
+                    : (vm.statusBanner ?? (vm.sourceURL != nil && vm.currentOutputURL == nil
+                        ? "Original · carrega ZAP"
+                        : (vm.lifetimeLenses == 0 ? "Pronto" : "\(vm.lifetimeLenses) geradas")))
+                Text(headerText)
                     .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.9)
-                    .foregroundColor(LRTheme.inkMuted)
-                Text(vm.statusBanner ?? (vm.lifetimeLenses == 0 ? "Pronto" : "\(vm.lifetimeLenses) geradas"))
+                    .tracking(0.8)
+                    .foregroundColor(vm.needsZap ? LRTheme.rayAmber : LRTheme.inkMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Text(bodyText)
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundColor(LRTheme.ink)
                     .lineLimit(1).truncationMode(.tail)
@@ -949,13 +1209,12 @@ struct LensRayView: View {
             .frame(width: LRTheme.twoColWidth, alignment: .leading)
 
             Button {
-                peekingOriginal = false
                 vm.zapCurrent()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: vm.isZapping ? "sparkles" : "bolt.fill")
                         .font(.system(size: 11, weight: .bold))
-                    Text(vm.isZapping ? "A DOBRAR…" : (vm.currentOutputURL == nil ? "ZAP!" : "NOVA LENTE"))
+                    Text(vm.isZapping ? "A DOBRAR…" : ((vm.currentOutputURL == nil || vm.needsZap) ? "ZAP!" : "NOVA LENTE"))
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -963,7 +1222,7 @@ struct LensRayView: View {
             .frame(width: LRTheme.twoColWidth)
             .disabled(!vm.canZap)
             .keyboardShortcut(.return, modifiers: .command)
-            .help("Gerar nova lente aleatória (⌘↩)")
+            .help(vm.needsZap ? "Parâmetros alterados · carrega ZAP para aplicar (⌘↩)" : "Gerar nova lente aleatória (⌘↩)")
         }
         .padding(.horizontal, LRTheme.margin)
         .frame(height: 60)
@@ -975,7 +1234,7 @@ struct LensRayView: View {
                 var url: URL?
                 if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
                 else if let u = item as? URL { url = u }
-                if let url { Task { @MainActor in vm.loadSourceURL(url, autoFire: true) } }
+                if let url { Task { @MainActor in vm.loadSourceURL(url) } }
             }
             return true
         }
@@ -1004,14 +1263,23 @@ struct LensRayApp: App {
                 .onAppear {
                     DesktopLensGun.shared.viewModel = vm
                     DesktopLensGun.shared.registerHotKey()
+                    vm.installSpaceMonitor()
                     LRDockIcon.showOpen()
+                    delegate.onOpenURLs = { [weak vm] urls in
+                        if let first = urls.first {
+                            vm?.loadSourceURL(first)
+                        }
+                    }
                     if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
                         window.titlebarAppearsTransparent = true
                         window.titleVisibility = .hidden
-                        window.styleMask.insert(.fullSizeContentView)
+                        window.styleMask.remove(.fullSizeContentView)
                         window.backgroundColor = LRTheme.nsChassis
                         window.isMovableByWindowBackground = true
                     }
+                }
+                .onOpenURL { url in
+                    vm.loadSourceURL(url)
                 }
         }
         .windowResizability(.contentSize)
@@ -1027,6 +1295,10 @@ struct LensRayApp: App {
                 Button("Guardar Como…") { vm.saveCurrentAs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(vm.currentOutputURL == nil)
+                Divider()
+                Button("Limpar Câmara") { vm.clearChamber() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .disabled(vm.sourceURL == nil)
             }
             CommandGroup(replacing: .pasteboard) {
                 Button("Colar Imagem") { vm.pasteFromClipboard() }
@@ -1045,17 +1317,31 @@ struct LensRayApp: App {
                     Button("\(curv.title) · \(curv.subtitle)") { vm.selectCurvature(curv) }
                 }
             }
+            #if DEBUG
             CommandMenu("Dev") {
                 Button(LRGridDebug.shared.isVisible ? "Esconder Grelha" : "Mostrar Grelha") {
                     LRGridDebug.shared.isVisible.toggle()
                 }
                 .keyboardShortcut("g", modifiers: [.option, .command])
             }
+            #endif
         }
     }
 }
 
 final class LensRayDelegate: NSObject, NSApplicationDelegate {
+    private var pendingURLs: [URL] = []
+    var onOpenURLs: (([URL]) -> Void)? {
+        didSet {
+            guard let handler = onOpenURLs, !pendingURLs.isEmpty else { return }
+            let queued = pendingURLs
+            pendingURLs = []
+            handler(queued)
+        }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) { NSApp.setActivationPolicy(.regular) }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let handler = onOpenURLs { handler(urls) } else { pendingURLs.append(contentsOf: urls) }
+    }
 }

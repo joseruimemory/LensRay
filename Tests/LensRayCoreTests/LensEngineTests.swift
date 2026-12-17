@@ -93,4 +93,30 @@ final class LensEngineTests: XCTestCase {
         let minL = lumas.min() ?? 255
         XCTAssertGreaterThan(maxL - minL, 60, "A projecção solar (Magic Window) deve produzir contraste nítido entre zonas de luz focada e sombra")
     }
+
+    func testMagicWindowProjectionHasVisibleSeedVariation() throws {
+        let srcURL = try makeCheckerPhoto(width: 160, height: 120)
+        defer { try? FileManager.default.removeItem(at: srcURL) }
+        let src = try XCTUnwrap(LensEngine.loadOrientedImage(from: srcURL))
+
+        let p1a = try LensEngine.render(image: src, mode: .projection, curvature: .dune, seed: 0x1111)
+        let p1b = try LensEngine.render(image: src, mode: .projection, curvature: .dune, seed: 0x1111)
+        let p2  = try LensEngine.render(image: src, mode: .projection, curvature: .dune, seed: 0x9999)
+
+        let b1a = extractBytes(p1a)
+        let b1b = extractBytes(p1b)
+        let b2  = extractBytes(p2)
+        XCTAssertEqual(b1a, b1b, "A mesma seed deve produzir exactamente a mesma projecção")
+
+        var totalDiff = 0
+        var maxDiff = 0
+        for i in stride(from: 0, to: b1a.count, by: 4) {
+            let d = abs(Int(b1a[i]) - Int(b2[i])) + abs(Int(b1a[i + 1]) - Int(b2[i + 1])) + abs(Int(b1a[i + 2]) - Int(b2[i + 2]))
+            totalDiff += d
+            if d > maxDiff { maxDiff = d }
+        }
+        let meanDiff = Double(totalDiff) / Double((b1a.count / 4) * 3)
+        XCTAssertGreaterThan(meanDiff, 4.0, "Seeds diferentes na Projecção devem criar variação óptica perceptível (meanDiff=\(meanDiff))")
+        XCTAssertGreaterThan(maxDiff, 45, "Seeds diferentes na Projecção devem variar picos cáusticos (maxDiff=\(maxDiff))")
+    }
 }

@@ -90,8 +90,8 @@ public enum LensError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unreadableImage(let u): return "Não foi possível ler: \(u.lastPathComponent)"
-        case .renderFailed: return "Falha ao calcular a lente ótica."
-        case .writeFailed(let u): return "Não foi possível gravar: \(u.lastPathComponent)"
+        case .renderFailed: return "Falha ao calcular a lente óptica."
+        case .writeFailed(let u): return "Não foi possível guardar: \(u.lastPathComponent)"
         }
     }
 }
@@ -130,7 +130,7 @@ private struct DomeTerm {
     let amp: Double
 }
 
-/// Campo de altura contínuo de uma lente ótica de superfície livre `h(u, v)` em `[0, 1]²`.
+/// Campo de altura contínuo de uma lente óptica de superfície livre `h(u, v)` em `[0, 1]²`.
 /// Combina ondas direcionais suaves com dunas/vales gaussianos assimétricos (como blocos de vidro esculpidos).
 private struct FreeformLensField {
     let waves: [WaveTerm]
@@ -339,7 +339,7 @@ public enum LensEngine {
         return (r, g, b)
     }
 
-    /// Aplica lente ótica de superfície livre a `CGImage`.
+    /// Aplica lente óptica de superfície livre a `CGImage`.
     public static func render(
         image: CGImage,
         mode: LensMode,
@@ -381,7 +381,7 @@ public enum LensEngine {
         let scale = Double(min(w, h))
         let alpha = field.refractionGain
         let sheen = field.sheenStrength
-        // Direção fixa de luz rasante de estúdio para reflexo especular neutro no vidro
+        // Direcção fixa de luz rasante de estúdio para reflexo especular neutro no vidro
         let lx = -0.58, ly = -0.68, lz = 0.45
 
         for y in 0..<h {
@@ -396,7 +396,7 @@ public enum LensEngine {
                 let sy = Double(y) + d.hy * alpha * scale * 5.2
                 var (r, g, b) = sampleBilinear(src, width: w, height: h, x: sx, y: sy)
 
-                // Modulação ótica Jacobiana 1 / |det(I + α·H)| (cáustica subtil nas convergências)
+                // Modulação óptica Jacobiana 1 / |det(I + α·H)| (cáustica subtil nas convergências)
                 let a = alpha * 0.42
                 let det = (1.0 + a * d.hxx) * (1.0 + a * d.hyy) - (a * d.hxy) * (a * d.hxy)
                 let density = max(0.74, min(1.36, 1.0 / sqrt(abs(det) + 0.28)))
@@ -574,11 +574,28 @@ public enum LensEngine {
         }
 
         var rng = LensRNG(seed: seed)
-        let ripplePhase = rng.range(0, 2.0 * .pi)
-        let rippleAmp = curvature == .wave ? 0.55 : (curvature == .dune ? 0.28 : 0.14)
+        let microField = FreeformLensField(curvature: curvature, seed: seed ^ 0x5A5A_A5A5_1357_9BDF)
+        let sunAngle = rng.range(0, 2.0 * .pi)
+        let sunCos = cos(sunAngle)
+        let sunSin = sin(sunAngle)
+        let sunTilt = rng.range(0.18, 0.52)
+        let sunGrad = rng.range(0.24, 0.42)
+        let focusFactor = rng.range(0.84, 1.28)
+        let ior = rng.range(1.46, 1.62)
+        let warmth = rng.range(-0.14, 0.16)
+        let contrastScale = rng.range(0.88, 1.16)
 
         var flux = [Double](repeating: 0.0, count: w * h)
-        let dispGain = (curvature == .wave ? 1.55 : (curvature == .dune ? 1.25 : 1.05)) * (Double(w) / Double(gridW))
+        let minDim = Double(min(w, h))
+        let dispGain = (curvature == .wave ? 1.55 : (curvature == .dune ? 1.25 : 1.05)) * focusFactor * (Double(w) / Double(gridW))
+        let microScale: Double = switch curvature {
+        case .wave: 0.90
+        case .dune: 1.25
+        case .crystal: 1.60
+        }
+        let microGain = microField.causticGain * minDim * microScale
+        let invW = 1.0 / Double(max(1, w))
+        let invH = 1.0 / Double(max(1, h))
         let scaleX = Double(gridW - 2) / Double(max(1, w))
         let scaleY = Double(gridH - 2) / Double(max(1, h))
 
@@ -597,7 +614,15 @@ public enum LensEngine {
         }
 
         for y in 0..<h {
+            let v = (Double(y) + 0.5) * invH
             for x in 0..<w {
+                let u = (Double(x) + 0.5) * invW
+                // Micro-relevo cáustico orgânico dependente da semente + iluminação solar direccional
+                let mg = microField.evalGradient(u: u, v: v)
+                let microDx = mg.hx * microGain
+                let microDy = mg.hy * microGain
+                let sunIllum = max(0.55, 1.0 + sunGrad * ((u - 0.5) * sunCos + (v - 0.5) * sunSin))
+
                 for sy in 0..<2 {
                     for sx in 0..<2 {
                         let px = Double(x) + (Double(sx) + 0.5) * 0.5
@@ -606,11 +631,16 @@ public enum LensEngine {
                         let gy = py * scaleY + 0.5
                         let dphidx = samplePhi(gx + 0.5, gy) - samplePhi(gx - 0.5, gy)
                         let dphidy = samplePhi(gx, gy + 0.5) - samplePhi(gx, gy - 0.5)
-                        let tx = px + dphidx * dispGain + sin(py * 0.03 + ripplePhase) * rippleAmp
-                        let ty = py + dphidy * dispGain + cos(px * 0.03 - ripplePhase) * rippleAmp
+                        let tx = px + dphidx * dispGain + microDx
+                        let ty = py + dphidy * dispGain + microDy
                         let ix = Int(floor(tx)), iy = Int(floor(ty))
                         let fx = tx - Double(ix), fy = ty - Double(iy)
-                        let energy = 0.25 * fresnelTransmission(slopeX: dphidx * 0.3, slopeY: dphidy * 0.3, ior: 1.49)
+                        let tr = fresnelTransmission(
+                            slopeX: dphidx * 0.34 + mg.hx * 0.14 + sunCos * sunTilt,
+                            slopeY: dphidy * 0.34 + mg.hy * 0.14 + sunSin * sunTilt,
+                            ior: ior
+                        )
+                        let energy = 0.25 * tr * sunIllum
                         if ix >= 0, ix < w, iy >= 0, iy < h { flux[iy * w + ix] += energy * (1 - fx) * (1 - fy) }
                         if ix + 1 >= 0, ix + 1 < w, iy >= 0, iy < h { flux[iy * w + ix + 1] += energy * fx * (1 - fy) }
                         if ix >= 0, ix < w, iy + 1 >= 0, iy + 1 < h { flux[(iy + 1) * w + ix] += energy * (1 - fx) * fy }
@@ -621,13 +651,16 @@ public enum LensEngine {
         }
 
         var out = [UInt8](repeating: 255, count: w * h * 4)
-        let gain = curvature == .crystal ? 0.92 : 0.80
+        let gain = (curvature == .crystal ? 0.94 : 0.82) * contrastScale
+        let rTint = 1.06 + warmth
+        let gTint = 0.99 + warmth * 0.15
+        let bTint = 0.88 - warmth * 0.85
         for p in 0..<(w * h) {
             let f = flux[p] * gain
             let o = p * 4
-            out[o]     = causticToneMap(0.014 + f * 1.06)
-            out[o + 1] = causticToneMap(0.018 + f * 0.99)
-            out[o + 2] = causticToneMap(0.024 + f * 0.88)
+            out[o]     = causticToneMap(0.014 + f * rTint)
+            out[o + 1] = causticToneMap(0.018 + f * gTint)
+            out[o + 2] = causticToneMap(0.024 + f * bTint)
             out[o + 3] = 255
         }
         return out
@@ -649,7 +682,7 @@ public enum LensEngine {
             let cand = dir.appendingPathComponent("\(base)-\(tag)-\(hex)-\(n).jpg")
             if !FileManager.default.fileExists(atPath: cand.path) { return cand }
         }
-        return dir.appendingPathComponent("\(base)-\(tag)-\(Int(Date().timeIntervalSince1970)).jpg")
+        return dir.appendingPathComponent("\(base)-\(tag)-\(UUID().uuidString.prefix(8).lowercased()).jpg")
     }
 
     public static func zap(

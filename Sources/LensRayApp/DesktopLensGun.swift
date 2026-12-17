@@ -6,7 +6,7 @@ import QuartzCore
 import UniformTypeIdentifiers
 import os
 
-/// Pistola Ótica de Refracção & Cáusticas no Desktop e nos 4 modos do Finder (`⌥⌘L`).
+/// Pistola Óptica de Refracção & Cáusticas no Desktop e nos 4 modos do Finder (`⌥⌘L`).
 @Observable
 @MainActor
 final class DesktopLensGun {
@@ -82,20 +82,29 @@ final class DesktopLensGun {
         }
         windows.first(where: { $0.frame.contains(NSEvent.mouseLocation) })?.makeKey()
 
-        let handler: (NSEvent) -> Void = { e in
-            Task { @MainActor in
-                switch Int(e.keyCode) {
-                case kVK_Escape: DesktopLensGun.shared.putDown()
-                case kVK_ANSI_1: DesktopLensGun.shared.selectCurvature(.wave)
-                case kVK_ANSI_2: DesktopLensGun.shared.selectCurvature(.dune)
-                case kVK_ANSI_3: DesktopLensGun.shared.selectCurvature(.crystal)
-                default: break
-                }
+        let handleKey: (NSEvent) -> Bool = { e in
+            guard e.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+            let code = Int(e.keyCode)
+            switch code {
+            case kVK_Escape:
+                Task { @MainActor in DesktopLensGun.shared.putDown() }
+                return true
+            case kVK_ANSI_1:
+                Task { @MainActor in DesktopLensGun.shared.selectCurvature(.wave) }
+                return true
+            case kVK_ANSI_2:
+                Task { @MainActor in DesktopLensGun.shared.selectCurvature(.dune) }
+                return true
+            case kVK_ANSI_3:
+                Task { @MainActor in DesktopLensGun.shared.selectCurvature(.crystal) }
+                return true
+            default:
+                return false
             }
         }
         keyMonitors = [
-            NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) as Any,
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in handler(e); return e } as Any
+            NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { e in _ = handleKey(e) } as Any,
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in handleKey(e) ? nil : e } as Any
         ]
         aiming = true
         LRSoundEngine.shared.playArm()
@@ -123,7 +132,7 @@ final class DesktopLensGun {
             let f = mainWin.frame
             if hypot(f.midX - target.x, f.midY - target.y) > 160 { return NSPoint(x: f.midX, y: f.midY) }
         }
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(target) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(target) }) ?? NSScreen.main ?? NSScreen.screens.first else { return target }
         let sf = screen.frame
         let rightCorner = NSPoint(x: sf.maxX - 36, y: sf.minY + 36)
         return hypot(rightCorner.x - target.x, rightCorner.y - target.y) < 260
@@ -160,6 +169,7 @@ final class DesktopLensGun {
                 LRSoundEngine.shared.playZap(pitch: vm.selectedCurvature.sonicPitchMultiplier)
                 LRLaserFX.fireLensBeam(from: origin, to: point)
                 vm.zapDesktopURL(url) { result in
+                    defer { self.firing = false }
                     switch result {
                     case .success(let r):
                         let label = "\(r.mode.title) \(r.seedHex) · \(r.outputURL.lastPathComponent)"
@@ -183,8 +193,8 @@ final class DesktopLensGun {
                     (self.windows.first(where: { $0.frame.contains(point) })?.contentView as? LRAimView)?
                         .tell(why, isError: true)
                 }
+                self.firing = false
             }
-            self.firing = false
         }
     }
 
@@ -546,7 +556,7 @@ private enum LRLaserFX {
     }
 
     static func fireLensBeam(from originScreen: NSPoint, to targetScreen: NSPoint) {
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(targetScreen) }) ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(targetScreen) }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let w = makeOverlayWindow(frame: screen.frame)
         guard let root = w.contentView?.layer else { return }
 

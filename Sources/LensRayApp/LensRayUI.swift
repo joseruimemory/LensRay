@@ -973,6 +973,10 @@ final class LensRayViewModel {
         guard let url = currentOutputURL else { return }
         let ext = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
         let panel = NSSavePanel()
+        let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        if let src = sourceURL, !src.standardizedFileURL.path.hasPrefix(tmpPath) {
+            panel.directoryURL = src.deletingLastPathComponent()
+        }
         panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .jpeg]
         panel.nameFieldStringValue = "\(cleanSaveBaseName(for: url)).\(ext)"
         if panel.runModal() == .OK, let dst = panel.url {

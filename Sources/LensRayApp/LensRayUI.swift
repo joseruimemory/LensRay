@@ -385,10 +385,25 @@ final class LRSoundEngine {
 struct LensHistoryEntry: Identifiable {
     let id = UUID()
     let outputURL: URL
+    let seed: UInt64
     let seedHex: String
     let mode: LensMode
     let curvature: LensCurvature
     let preview: NSImage?
+}
+
+struct LensRaySnapshot {
+    let selectedMode: LensMode
+    let selectedCurvature: LensCurvature
+    let currentOutputURL: URL?
+    let currentMode: LensMode?
+    let currentCurvature: LensCurvature?
+    let savedURL: URL?
+    let currentPreview: NSImage?
+    let currentSeed: UInt64?
+    let currentSeedHex: String?
+    let needsZap: Bool
+    let statusBanner: String?
 }
 
 @Observable
@@ -401,9 +416,21 @@ final class LensRayViewModel {
         static let lifetime = "lensray.lifetime"
     }
 
+    private var isApplyingUndoRedo = false
+    private let maxUndoDepth = 15
+    private var undoStack: [LensRaySnapshot] = []
+    private var redoStack: [LensRaySnapshot] = []
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
     var selectedMode: LensMode {
+        willSet {
+            guard !isApplyingUndoRedo, newValue != selectedMode else { return }
+            recordUndoSnapshot()
+        }
         didSet {
-            guard oldValue != selectedMode else { return }
+            guard !isApplyingUndoRedo, oldValue != selectedMode else { return }
             UserDefaults.standard.set(selectedMode.rawValue, forKey: PrefKey.mode)
             let pitch: Double = switch selectedMode {
             case .refraction: 1.08
@@ -416,8 +443,12 @@ final class LensRayViewModel {
         }
     }
     var selectedCurvature: LensCurvature {
+        willSet {
+            guard !isApplyingUndoRedo, newValue != selectedCurvature else { return }
+            recordUndoSnapshot()
+        }
         didSet {
-            guard oldValue != selectedCurvature else { return }
+            guard !isApplyingUndoRedo, oldValue != selectedCurvature else { return }
             UserDefaults.standard.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
             LRSoundEngine.shared.playClick(pitch: selectedCurvature.sonicPitchMultiplier)
             DesktopLensGun.shared.refreshHUD()
@@ -439,6 +470,7 @@ final class LensRayViewModel {
     var currentCurvature: LensCurvature?
     var savedURL: URL?
     var currentPreview: NSImage?
+    var currentSeed: UInt64?
     var currentSeedHex: String?
     var history: [LensHistoryEntry] = []
     var isZapping: Bool = false
@@ -505,6 +537,139 @@ final class LensRayViewModel {
         selectedMode = m
     }
 
+    private func makeSnapshot() -> LensRaySnapshot {
+        LensRaySnapshot(
+            selectedMode: selectedMode,
+            selectedCurvature: selectedCurvature,
+            currentOutputURL: currentOutputURL,
+            currentMode: currentMode,
+            currentCurvature: currentCurvature,
+            savedURL: savedURL,
+            currentPreview: currentPreview,
+            currentSeed: currentSeed,
+            currentSeedHex: currentSeedHex,
+            needsZap: needsZap,
+            statusBanner: statusBanner
+        )
+    }
+
+    private func recordUndoSnapshot(preserving extraURLs: [URL] = []) {
+        pushUndoSnapshot(makeSnapshot(), preserving: extraURLs)
+    }
+
+    private func pushUndoSnapshot(_ snapshot: LensRaySnapshot, preserving extraURLs: [URL] = []) {
+        undoStack.append(snapshot)
+        if undoStack.count > maxUndoDepth {
+            undoStack.removeFirst(undoStack.count - maxUndoDepth)
+        }
+        redoStack.removeAll()
+        if !isZapping {
+            evictUnreferencedSessionFiles(preserving: extraURLs)
+        }
+    }
+
+    private func clearUndoHistory() {
+        undoStack.removeAll()
+        redoStack.removeAll()
+    }
+
+    private func referencedSessionFilePaths(preserving extraURLs: [URL] = []) -> Set<String> {
+        var paths = Set<String>()
+        func add(_ url: URL?) {
+            if let url { paths.insert(url.standardizedFileURL.path) }
+        }
+        add(sourceURL)
+        add(currentOutputURL)
+        for url in extraURLs { add(url) }
+        for item in history { add(item.outputURL) }
+        for snap in undoStack { add(snap.currentOutputURL) }
+        for snap in redoStack { add(snap.currentOutputURL) }
+        return paths
+    }
+
+    private func evictUnreferencedSessionFiles(preserving extraURLs: [URL] = []) {
+        guard !isZapping else { return }
+        let fm = FileManager.default
+        let keepPaths = referencedSessionFilePaths(preserving: extraURLs)
+        if let items = try? fm.contentsOfDirectory(at: sessionFolder, includingPropertiesForKeys: nil) {
+            for item in items where !keepPaths.contains(item.standardizedFileURL.path) {
+                try? fm.removeItem(at: item)
+            }
+        }
+    }
+
+    private func applySnapshot(_ snapshot: LensRaySnapshot, actionLabel: String) {
+        isApplyingUndoRedo = true
+        defer { isApplyingUndoRedo = false }
+
+        selectedMode = snapshot.selectedMode
+        selectedCurvature = snapshot.selectedCurvature
+        currentOutputURL = snapshot.currentOutputURL
+        currentMode = snapshot.currentMode
+        currentCurvature = snapshot.currentCurvature
+        if let saved = snapshot.savedURL, FileManager.default.fileExists(atPath: saved.path) {
+            savedURL = saved
+        } else {
+            savedURL = nil
+        }
+        currentPreview = snapshot.currentPreview
+            ?? snapshot.currentOutputURL.flatMap { NSImage(contentsOf: $0) }
+        currentSeed = snapshot.currentSeed
+        currentSeedHex = snapshot.currentSeedHex
+        needsZap = snapshot.needsZap
+        peekingOriginal = false
+
+        UserDefaults.standard.set(selectedMode.rawValue, forKey: PrefKey.mode)
+        UserDefaults.standard.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
+        DesktopLensGun.shared.refreshHUD()
+
+        if currentOutputURL != nil {
+            let modeTitle = (currentMode ?? selectedMode).title
+            let hex = currentSeedHex.map { " · \($0)" } ?? ""
+            statusBanner = "\(actionLabel) · \(modeTitle)\(hex)"
+        } else {
+            statusBanner = "\(actionLabel) · \(selectedMode.title) · \(selectedCurvature.title)"
+        }
+    }
+
+    func undo() {
+        guard let snapshot = undoStack.popLast() else { return }
+        currentZapTask?.cancel()
+        currentZapTask = nil
+        flashTask?.cancel()
+        flashTask = nil
+        zapGeneration &+= 1
+        isZapping = false
+        showChamberFlash = false
+
+        redoStack.append(makeSnapshot())
+        if redoStack.count > maxUndoDepth {
+            redoStack.removeFirst(redoStack.count - maxUndoDepth)
+        }
+        applySnapshot(snapshot, actionLabel: "Desfeito")
+        evictUnreferencedSessionFiles()
+        LRSoundEngine.shared.playClick(pitch: 0.96)
+    }
+
+    func redo() {
+        guard let snapshot = redoStack.popLast() else { return }
+        currentZapTask?.cancel()
+        currentZapTask = nil
+        flashTask?.cancel()
+        flashTask = nil
+        zapGeneration &+= 1
+        isZapping = false
+        showChamberFlash = false
+
+        undoStack.append(makeSnapshot())
+        if undoStack.count > maxUndoDepth {
+            undoStack.removeFirst(undoStack.count - maxUndoDepth)
+        }
+        applySnapshot(snapshot, actionLabel: "Refeito")
+        evictUnreferencedSessionFiles()
+        LRSoundEngine.shared.playClick(pitch: 1.08)
+    }
+
     func loadSourceURL(_ url: URL) {
         guard url.isFileURL,
               let ut = UTType(filenameExtension: url.pathExtension),
@@ -522,6 +687,7 @@ final class LensRayViewModel {
         peekingOriginal = false
         showChamberFlash = false
 
+        clearUndoHistory()
         cleanupSessionFolder(keeping: [url])
         sourceURL = url
         originalPreview = Self.makeOrientedPreview(url: url, maxPixels: 1400)
@@ -531,6 +697,7 @@ final class LensRayViewModel {
         currentCurvature = nil
         savedURL = nil
         currentPreview = nil
+        currentSeed = nil
         currentSeedHex = nil
         statusBanner = nil
         LRSoundEngine.shared.playClick(pitch: 1.04)
@@ -543,9 +710,9 @@ final class LensRayViewModel {
         zapGeneration &+= 1
         let myGen = zapGeneration
 
+        let preZapSnapshot = makeSnapshot()
         isZapping = true
         peekingOriginal = false
-        savedURL = nil
         let mode = selectedMode
         let curv = selectedCurvature
         let seed = LensEngine.randomSeed()
@@ -570,46 +737,51 @@ final class LensRayViewModel {
                         try? FileManager.default.removeItem(at: res.outputURL)
                         return
                     }
+                    self.pushUndoSnapshot(preZapSnapshot, preserving: [res.outputURL])
                     let entry = LensHistoryEntry(
                         outputURL: res.outputURL,
+                        seed: res.seed,
                         seedHex: res.seedHex,
                         mode: res.mode,
                         curvature: res.curvature,
                         preview: thumb ?? preview
                     )
                     self.history.insert(entry, at: 0)
-                    self.trimHistoryAndEvictTempFiles()
                     self.currentOutputURL = res.outputURL
                     self.currentMode = res.mode
                     self.currentCurvature = res.curvature
                     self.savedURL = nil
                     self.currentPreview = preview
+                    self.currentSeed = res.seed
                     self.currentSeedHex = res.seedHex
                     self.needsZap = false
                     self.peekingOriginal = false
+                    self.isZapping = false
+                    self.trimHistoryAndEvictTempFiles()
+                    self.evictUnreferencedSessionFiles()
                     self.lifetimeLenses += 1
                     UserDefaults.standard.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
                     self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
-                    self.isZapping = false
                 }
             } catch {
                 await MainActor.run {
                     guard !Task.isCancelled, myGen == self.zapGeneration else { return }
-                    self.statusBanner = error.localizedDescription
                     self.isZapping = false
+                    self.evictUnreferencedSessionFiles()
+                    self.statusBanner = error.localizedDescription
                 }
             }
         }
     }
 
     private func trimHistoryAndEvictTempFiles() {
+        guard !isZapping else { return }
         let sessionPath = sessionFolder.standardizedFileURL.path
         while history.count > 12 {
             let evicted = history.removeLast()
             let p = evicted.outputURL.standardizedFileURL.path
-            if p.hasPrefix(sessionPath),
-               evicted.outputURL != currentOutputURL,
-               evicted.outputURL != sourceURL {
+            let protected = referencedSessionFilePaths()
+            if p.hasPrefix(sessionPath), !protected.contains(p) {
                 try? FileManager.default.removeItem(at: evicted.outputURL)
             }
         }
@@ -655,29 +827,35 @@ final class LensRayViewModel {
                 await MainActor.run {
                     if myGen == self.zapGeneration {
                         if self.sourceURL != url {
-                            self.cleanupSessionFolder(keeping: [url])
+                            self.clearUndoHistory()
+                            self.cleanupSessionFolder(keeping: [url, res.outputURL])
                             self.history = []
+                        } else {
+                            self.recordUndoSnapshot(preserving: [res.outputURL])
                         }
                         self.sourceURL = url
                         self.originalPreview = orig
                         let entry = LensHistoryEntry(
                             outputURL: res.outputURL,
+                            seed: res.seed,
                             seedHex: res.seedHex,
                             mode: res.mode,
                             curvature: res.curvature,
                             preview: thumb ?? out
                         )
                         self.history.insert(entry, at: 0)
-                        self.trimHistoryAndEvictTempFiles()
                         self.currentOutputURL = res.outputURL
                         self.currentMode = res.mode
                         self.currentCurvature = res.curvature
                         self.savedURL = res.outputURL
                         self.currentPreview = out
+                        self.currentSeed = res.seed
                         self.currentSeedHex = res.seedHex
                         self.needsZap = false
                         self.peekingOriginal = false
                         self.isZapping = false
+                        self.trimHistoryAndEvictTempFiles()
+                        self.evictUnreferencedSessionFiles()
                         self.lifetimeLenses += 1
                         UserDefaults.standard.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
                         self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
@@ -688,6 +866,7 @@ final class LensRayViewModel {
                 await MainActor.run {
                     if myGen == self.zapGeneration {
                         self.isZapping = false
+                        self.evictUnreferencedSessionFiles()
                     }
                     completion(.failure(error))
                 }
@@ -696,12 +875,16 @@ final class LensRayViewModel {
     }
 
     func selectHistoryItem(_ item: LensHistoryEntry) {
+        if currentOutputURL != item.outputURL || currentMode != item.mode || currentCurvature != item.curvature {
+            recordUndoSnapshot()
+        }
         let sessionPath = sessionFolder.standardizedFileURL.path
         currentOutputURL = item.outputURL
         currentMode = item.mode
         currentCurvature = item.curvature
         savedURL = item.outputURL.standardizedFileURL.path.hasPrefix(sessionPath) ? nil : item.outputURL
         currentPreview = NSImage(contentsOf: item.outputURL) ?? item.preview
+        currentSeed = item.seed
         currentSeedHex = item.seedHex
         peekingOriginal = false
         needsZap = (item.mode != selectedMode || item.curvature != selectedCurvature)
@@ -815,8 +998,9 @@ final class LensRayViewModel {
         needsZap = false
         peekingOriginal = false
         showChamberFlash = false
+        clearUndoHistory()
         sourceURL = nil; originalPreview = nil; currentOutputURL = nil; currentMode = nil; currentCurvature = nil
-        savedURL = nil; currentPreview = nil; currentSeedHex = nil; history = []; statusBanner = nil
+        savedURL = nil; currentPreview = nil; currentSeed = nil; currentSeedHex = nil; history = []; statusBanner = nil
         cleanupSessionFolder()
     }
 
@@ -1299,6 +1483,25 @@ struct LensRayApp: App {
                 Button("Limpar Câmara") { vm.clearChamber() }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(vm.sourceURL == nil)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Desfazer") {
+                    if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable {
+                        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    } else if NSApp.keyWindow?.attachedSheet == nil && !(NSApp.keyWindow is NSPanel) {
+                        if vm.canUndo { vm.undo() }
+                    }
+                }
+                .keyboardShortcut("z", modifiers: .command)
+
+                Button("Refazer") {
+                    if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable {
+                        NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                    } else if NSApp.keyWindow?.attachedSheet == nil && !(NSApp.keyWindow is NSPanel) {
+                        if vm.canRedo { vm.redo() }
+                    }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .pasteboard) {
                 Button("Colar Imagem") { vm.pasteFromClipboard() }

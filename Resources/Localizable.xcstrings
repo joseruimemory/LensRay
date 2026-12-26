@@ -1,0 +1,878 @@
+{
+  "sourceLanguage" : "pt-PT",
+  "strings" : {
+    "%@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "%lld geradas" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld generated"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld generated"
+                }
+              }
+            }
+          }
+        },
+        "pt-PT" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld gerada"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld geradas"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "01 · Refracção — vidro livre h(x,y)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "01 · Refraction — freeform glass h(x,y)"
+          }
+        }
+      }
+    },
+    "02 · Cáustica — Fresnel + Gaussiana" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "02 · Caustics — Fresnel + Gaussian"
+          }
+        }
+      }
+    },
+    "03 · Projecção — Magic Window inversa" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "03 · Projection — inverse Magic Window"
+          }
+        }
+      }
+    },
+    "A DOBRAR…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "BENDING…"
+          }
+        }
+      }
+    },
+    "A pistola precisa de Acessibilidade" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The ray gun needs Accessibility"
+          }
+        }
+      }
+    },
+    "ALTERADO → ZAP" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CHANGED → ZAP"
+          }
+        }
+      }
+    },
+    "ARMADO" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ARMED"
+          }
+        }
+      }
+    },
+    "Abrir Definições do Sistema" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open System Settings"
+          }
+        }
+      }
+    },
+    "Activa o Lens Ray em Definições do Sistema › Privacidade e Segurança › Acessibilidade e prime ⌥⌘L novamente." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn Lens Ray on in System Settings › Privacy & Security › Accessibility, then press ⌥⌘L again."
+          }
+        }
+      }
+    },
+    "C%lld·%lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C%1$lld·%2$lld"
+          }
+        },
+        "pt-PT" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "C%1$lld·%2$lld"
+          }
+        }
+      }
+    },
+    "CRISTAL" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CRYSTAL"
+          }
+        }
+      }
+    },
+    "Cancelar" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel"
+          }
+        }
+      }
+    },
+    "Carrega ZAP (⌘↩)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press ZAP (⌘↩)"
+          }
+        }
+      }
+    },
+    "Clica numa imagem · 1/2/3 curvatura · Esc pousa" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click an image · 1/2/3 curvature · Esc to put it down"
+          }
+        }
+      }
+    },
+    "Colar (⌘V)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste (⌘V)"
+          }
+        }
+      }
+    },
+    "Colar Imagem" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste Image"
+          }
+        }
+      }
+    },
+    "Comparar com original (Espaço)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compare with original (Space)"
+          }
+        }
+      }
+    },
+    "Copiado para a área de transferência" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied to Clipboard"
+          }
+        }
+      }
+    },
+    "Copiar Lente" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Lens"
+          }
+        }
+      }
+    },
+    "Copiar imagem (⌘C)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy image (⌘C)"
+          }
+        }
+      }
+    },
+    "Cáustica" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caustics"
+          }
+        }
+      }
+    },
+    "Cúspide" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cusp"
+          }
+        }
+      }
+    },
+    "DIN A6 · 340×480 · 4 cols (60/20)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DIN A6 · 340×480 · 4 cols (60/20)"
+          }
+        }
+      }
+    },
+    "DUNA" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DUNE"
+          }
+        }
+      }
+    },
+    "Desfazer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Undo"
+          }
+        }
+      }
+    },
+    "Desfeito" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Undone"
+          }
+        }
+      }
+    },
+    "Dev" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dev"
+          }
+        }
+      }
+    },
+    "Disparar directamente sobre imagens no Desktop e Finder (⌥⌘L)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fire straight at images on the Desktop and in Finder (⌥⌘L)"
+          }
+        }
+      }
+    },
+    "Erro ao guardar: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Error saving: %@"
+          }
+        }
+      }
+    },
+    "Escolher Imagem…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Image…"
+          }
+        }
+      }
+    },
+    "Escolher…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose…"
+          }
+        }
+      }
+    },
+    "Esconder Grelha" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Grid"
+          }
+        }
+      }
+    },
+    "Falha ao calcular a lente óptica." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't compute the optical lens."
+          }
+        }
+      }
+    },
+    "Ficheiro não é imagem" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not an image file"
+          }
+        }
+      }
+    },
+    "Gerar nova lente aleatória (⌘↩)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generate a new random lens (⌘↩)"
+          }
+        }
+      }
+    },
+    "Guardado · clica para mostrar no Finder" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved · click to show in Finder"
+          }
+        }
+      }
+    },
+    "Guardado: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved: %@"
+          }
+        }
+      }
+    },
+    "Guardar Como…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save As…"
+          }
+        }
+      }
+    },
+    "Guardar ao Lado da Original" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Next to the Original"
+          }
+        }
+      }
+    },
+    "Guardar ao lado da original (⌘S) · ⌥-clique Guardar como…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save next to the original (⌘S) · ⌥-click Save As…"
+          }
+        }
+      }
+    },
+    "HISTÓRICO · %lld SEEDS" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "HISTORY · %lld SEED"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "HISTORY · %lld SEEDS"
+                }
+              }
+            }
+          }
+        },
+        "pt-PT" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "HISTÓRICO · %lld SEED"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "HISTÓRICO · %lld SEEDS"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Histórico de disparos (%lld)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shot history (%lld)"
+          }
+        }
+      }
+    },
+    "Isto não é uma imagem no Finder." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That is not a picture in the Finder."
+          }
+        }
+      }
+    },
+    "LENS RAY" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LENS RAY"
+          }
+        }
+      }
+    },
+    "LENTE" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LENS"
+          }
+        }
+      }
+    },
+    "LENTES" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LENSES"
+          }
+        }
+      }
+    },
+    "Lens Ray" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lens Ray"
+          }
+        }
+      }
+    },
+    "Ligar som do raio" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn ray sound on"
+          }
+        }
+      }
+    },
+    "Limpar Câmara" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Chamber"
+          }
+        }
+      }
+    },
+    "Limpar câmara (⌘⌫)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear chamber (⌘⌫)"
+          }
+        }
+      }
+    },
+    "Mais do que uma imagem aqui: aponta para a imagem." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More than one picture there: aim at the picture itself."
+          }
+        }
+      }
+    },
+    "Mostrar Grelha" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Grid"
+          }
+        }
+      }
+    },
+    "Mostrar no Finder" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show in Finder"
+          }
+        }
+      }
+    },
+    "NOVA LENTE" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NEW LENS"
+          }
+        }
+      }
+    },
+    "Nada sob a mira (Acessibilidade não respondeu)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing under the gun (Accessibility did not answer)."
+          }
+        }
+      }
+    },
+    "Não foi possível guardar: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save: %@"
+          }
+        }
+      }
+    },
+    "Não foi possível ler: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't read: %@"
+          }
+        }
+      }
+    },
+    "ONDA" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WAVE"
+          }
+        }
+      }
+    },
+    "ORIG" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ORIG"
+          }
+        }
+      }
+    },
+    "ORIGINAL" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ORIGINAL"
+          }
+        }
+      }
+    },
+    "Orgânico" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organic"
+          }
+        }
+      }
+    },
+    "Original · carrega ZAP" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original · press ZAP"
+          }
+        }
+      }
+    },
+    "PARÂMETROS ALTERADOS" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SETTINGS CHANGED"
+          }
+        }
+      }
+    },
+    "PISTOLA" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RAY GUN"
+          }
+        }
+      }
+    },
+    "Parâmetros alterados · carrega ZAP para aplicar (⌘↩)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings changed · press ZAP to apply (⌘↩)"
+          }
+        }
+      }
+    },
+    "Pegar na Pistola" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pick Up the Ray Gun"
+          }
+        }
+      }
+    },
+    "Pistola" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ray Gun"
+          }
+        }
+      }
+    },
+    "Pistola (⌥⌘L)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ray Gun (⌥⌘L)"
+          }
+        }
+      }
+    },
+    "Pousar Pistola" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Put Down the Ray Gun"
+          }
+        }
+      }
+    },
+    "Projecção" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Projection"
+          }
+        }
+      }
+    },
+    "Pronto" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ready"
+          }
+        }
+      }
+    },
+    "Refazer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redo"
+          }
+        }
+      }
+    },
+    "Refeito" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redone"
+          }
+        }
+      }
+    },
+    "Refracção" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refraction"
+          }
+        }
+      }
+    },
+    "Silenciar som do raio" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mute ray sound"
+          }
+        }
+      }
+    },
+    "Suave" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smooth"
+          }
+        }
+      }
+    },
+    "ZAP!" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ZAP!"
+          }
+        }
+      }
+    },
+    "ÓPTICA" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OPTICS"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

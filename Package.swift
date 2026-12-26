@@ -11,6 +11,9 @@ let package = Package(
     targets: [
         .target(name: "LensRayCore"),
         .executableTarget(name: "LensRayApp", dependencies: ["LensRayCore"]),
-        .testTarget(name: "LensRayCoreTests", dependencies: ["LensRayCore"]),
+        // References/: the reference PNGs of RenderReferenceTests, read by path.
+        .testTarget(name: "LensRayCoreTests", dependencies: ["LensRayCore"], exclude: ["References"]),
+        // The window app, rendered offscreen for the contact sheets, tested through the executable target.
+        .testTarget(name: "LensRayAppTests", dependencies: ["LensRayApp"]),
     ]
 )

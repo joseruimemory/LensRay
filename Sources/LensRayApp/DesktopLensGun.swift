@@ -55,10 +55,10 @@ final class DesktopLensGun {
             defer { alertOpen = false }
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "A pistola precisa de Acessibilidade"
-            alert.informativeText = "Activa o Lens Ray em Definições do Sistema › Privacidade e Segurança › Acessibilidade e prime ⌥⌘L novamente."
-            alert.addButton(withTitle: "Abrir Definições do Sistema")
-            alert.addButton(withTitle: "Cancelar")
+            alert.messageText = String(localized: "A pistola precisa de Acessibilidade")
+            alert.informativeText = String(localized: "Activa o Lens Ray em Definições do Sistema › Privacidade e Segurança › Acessibilidade e prime ⌥⌘L novamente.")
+            alert.addButton(withTitle: String(localized: "Abrir Definições do Sistema"))
+            alert.addButton(withTitle: String(localized: "Cancelar"))
             if alert.runModal() == .alertFirstButtonReturn,
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
@@ -213,16 +213,16 @@ final class DesktopLensGun {
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success,
               let hit = found else {
-            return (nil, "Nada sob a mira (Acessibilidade não respondeu).")
+            return (nil, String(localized: "Nada sob a mira (Acessibilidade não respondeu)."))
         }
         AXUIElementSetMessagingTimeout(hit, 0.5)
 
         var pid: pid_t = 0
         AXUIElementGetPid(hit, &pid)
         let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "?"
-        let notAPicture = "Isto não é uma imagem no Finder."
+        let notAPicture = String(localized: "Isto não é uma imagem no Finder.")
         guard app == "com.apple.finder" else { return (nil, notAPicture) }
-        let twoPictures = "Mais do que uma imagem aqui: aponta para a imagem."
+        let twoPictures = String(localized: "Mais do que uma imagem aqui: aponta para a imagem.")
 
         var chain: [AXUIElement] = []
         var next: AXUIElement? = hit
@@ -493,7 +493,7 @@ final class LRAimView: NSView {
         let mode = DesktopLensGun.shared.viewModel?.selectedMode ?? .refraction
         let curv = DesktopLensGun.shared.viewModel?.selectedCurvature ?? .dune
         let titleStr = "LENS RAY · \(mode.title.uppercased()) · \(curv.title)" as NSString
-        let hintStr = "Clica numa imagem · 1/2/3 curvatura · Esc pousa" as NSString
+        let hintStr = String(localized: "Clica numa imagem · 1/2/3 curvatura · Esc pousa") as NSString
         let titleAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .bold), .foregroundColor: bone, .kern: 1.1]
         let hintAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5, weight: .regular), .foregroundColor: muted]
         let titleW = titleStr.size(withAttributes: titleAttrs).width, hintW = hintStr.size(withAttributes: hintAttrs).width

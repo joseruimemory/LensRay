@@ -406,6 +406,9 @@ struct LensRaySnapshot {
     let statusBanner: String?
 }
 
+/// What a key press of Space does in the chamber (contract §7), as in group B (RGB-13).
+enum SpaceKeyAction: Equatable { case toggle, swallow, passThrough }
+
 @Observable
 @MainActor
 final class LensRayViewModel {
@@ -415,6 +418,10 @@ final class LensRayViewModel {
         static let muted = "lensray.muted"
         static let lifetime = "lensray.lifetime"
     }
+
+    /// Where the gun keeps its settings (mode, curvature, mute, the count of lenses made): the app's own defaults, or a
+    /// suite of the tests' own.
+    let defaults: UserDefaults
 
     private var isApplyingUndoRedo = false
     private let maxUndoDepth = 15
@@ -431,7 +438,7 @@ final class LensRayViewModel {
         }
         didSet {
             guard !isApplyingUndoRedo, oldValue != selectedMode else { return }
-            UserDefaults.standard.set(selectedMode.rawValue, forKey: PrefKey.mode)
+            defaults.set(selectedMode.rawValue, forKey: PrefKey.mode)
             let pitch: Double = switch selectedMode {
             case .refraction: 1.08
             case .caustic: 0.96
@@ -449,7 +456,7 @@ final class LensRayViewModel {
         }
         didSet {
             guard !isApplyingUndoRedo, oldValue != selectedCurvature else { return }
-            UserDefaults.standard.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
+            defaults.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
             LRSoundEngine.shared.playClick(pitch: selectedCurvature.sonicPitchMultiplier)
             DesktopLensGun.shared.refreshHUD()
             if currentOutputURL != nil { needsZap = true }
@@ -458,7 +465,7 @@ final class LensRayViewModel {
     var isMuted: Bool {
         didSet {
             guard oldValue != isMuted else { return }
-            UserDefaults.standard.set(isMuted, forKey: PrefKey.muted)
+            defaults.set(isMuted, forKey: PrefKey.muted)
             LRSoundEngine.shared.isMuted = isMuted
         }
     }
@@ -479,7 +486,7 @@ final class LensRayViewModel {
     var showChamberFlash: Bool = false
     var flashID = UUID()
     var statusBanner: String?
-    var lifetimeLenses: Int = UserDefaults.standard.integer(forKey: PrefKey.lifetime)
+    var lifetimeLenses: Int
 
     private var zapGeneration: UInt64 = 0
     private var currentZapTask: Task<Void, Never>?
@@ -495,8 +502,10 @@ final class LensRayViewModel {
         return dir
     }()
 
-    init() {
-        let ud = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let ud = defaults
+        self.lifetimeLenses = ud.integer(forKey: PrefKey.lifetime)
         let savedMode = ud.string(forKey: PrefKey.mode).flatMap(LensMode.init(rawValue:)) ?? .refraction
         let savedCurv = ud.string(forKey: PrefKey.curvature).flatMap(LensCurvature.init(rawValue:)) ?? .dune
         let savedMuted = ud.bool(forKey: PrefKey.muted)
@@ -509,19 +518,30 @@ final class LensRayViewModel {
     func installSpaceMonitor() {
         guard spaceMonitor == nil else { return }
         spaceMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self,
-                  Int(event.keyCode) == kVK_Space,
-                  event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-                  !DesktopLensGun.shared.aiming,
-                  NSApp.keyWindow?.canBecomeMain == true,
-                  !(NSApp.keyWindow?.firstResponder is NSTextView),
-                  self.currentOutputURL != nil else { return event }
-            self.togglePeekOriginal()
-            return nil
+            guard let self else { return event }
+            switch Self.spaceKeyAction(
+                isPlainSpace: Int(event.keyCode) == kVK_Space
+                    && event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+                inMainWindow: NSApp.keyWindow?.canBecomeMain == true && !DesktopLensGun.shared.aiming,
+                textHasFocus: NSApp.keyWindow?.firstResponder is NSTextView,
+                hasResult: self.currentOutputURL != nil
+            ) {
+            case .toggle: self.togglePeekOriginal(); return nil
+            case .swallow: return nil
+            case .passThrough: return event
+            }
         }
     }
 
     var canZap: Bool { sourceURL != nil }
+
+    /// What Space does in the chamber (contract §7): with a result it switches to the original and back; with none
+    /// it does nothing, and it never reaches the focused button, which could be the ZAP trigger (RGA2-09, as RGB-13 in
+    /// group B). Other windows, modified Space, a focused text field and the aiming Desktop gun keep their own Space.
+    static func spaceKeyAction(isPlainSpace: Bool, inMainWindow: Bool, textHasFocus: Bool, hasResult: Bool) -> SpaceKeyAction {
+        guard isPlainSpace, inMainWindow, !textHasFocus else { return .passThrough }
+        return hasResult ? .toggle : .swallow
+    }
 
     func togglePeekOriginal() {
         guard currentOutputURL != nil else { return }
@@ -619,8 +639,8 @@ final class LensRayViewModel {
         needsZap = snapshot.needsZap
         peekingOriginal = false
 
-        UserDefaults.standard.set(selectedMode.rawValue, forKey: PrefKey.mode)
-        UserDefaults.standard.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
+        defaults.set(selectedMode.rawValue, forKey: PrefKey.mode)
+        defaults.set(selectedCurvature.rawValue, forKey: PrefKey.curvature)
         DesktopLensGun.shared.refreshHUD()
 
         if currentOutputURL != nil {
@@ -646,7 +666,7 @@ final class LensRayViewModel {
         if redoStack.count > maxUndoDepth {
             redoStack.removeFirst(redoStack.count - maxUndoDepth)
         }
-        applySnapshot(snapshot, actionLabel: "Desfeito")
+        applySnapshot(snapshot, actionLabel: String(localized: "Desfeito"))
         evictUnreferencedSessionFiles()
         LRSoundEngine.shared.playClick(pitch: 0.96)
     }
@@ -665,7 +685,7 @@ final class LensRayViewModel {
         if undoStack.count > maxUndoDepth {
             undoStack.removeFirst(undoStack.count - maxUndoDepth)
         }
-        applySnapshot(snapshot, actionLabel: "Refeito")
+        applySnapshot(snapshot, actionLabel: String(localized: "Refeito"))
         evictUnreferencedSessionFiles()
         LRSoundEngine.shared.playClick(pitch: 1.08)
     }
@@ -674,7 +694,7 @@ final class LensRayViewModel {
         guard url.isFileURL,
               let ut = UTType(filenameExtension: url.pathExtension),
               ut.conforms(to: .image) else {
-            statusBanner = "Ficheiro não é imagem"
+            statusBanner = String(localized: "Ficheiro não é imagem")
             return
         }
         currentZapTask?.cancel()
@@ -760,7 +780,7 @@ final class LensRayViewModel {
                     self.trimHistoryAndEvictTempFiles()
                     self.evictUnreferencedSessionFiles()
                     self.lifetimeLenses += 1
-                    UserDefaults.standard.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
+                    self.defaults.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
                     self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
                 }
             } catch {
@@ -857,7 +877,7 @@ final class LensRayViewModel {
                         self.trimHistoryAndEvictTempFiles()
                         self.evictUnreferencedSessionFiles()
                         self.lifetimeLenses += 1
-                        UserDefaults.standard.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
+                        self.defaults.set(self.lifetimeLenses, forKey: PrefKey.lifetime)
                         self.statusBanner = "\(res.mode.title) · \(res.seedHex)"
                     }
                     completion(.success(res))
@@ -920,7 +940,7 @@ final class LensRayViewModel {
         pb.clearContents()
         pb.writeObjects([img])
         LRSoundEngine.shared.playClick(pitch: 1.15)
-        statusBanner = "Copiado para a área de transferência"
+        statusBanner = String(localized: "Copiado para a área de transferência")
     }
 
     private func cleanSaveBaseName(for outputURL: URL) -> String {
@@ -963,9 +983,9 @@ final class LensRayViewModel {
             try data.write(to: dest, options: .atomic)
             savedURL = dest
             LRSoundEngine.shared.playClick(pitch: 1.12)
-            statusBanner = "Guardado: \(dest.lastPathComponent)"
+            statusBanner = String(localized: "Guardado: \(dest.lastPathComponent)")
         } catch {
-            statusBanner = "Erro ao guardar: \(error.localizedDescription)"
+            statusBanner = String(localized: "Erro ao guardar: \(error.localizedDescription)")
         }
     }
 
@@ -985,9 +1005,9 @@ final class LensRayViewModel {
                 try data.write(to: dst, options: .atomic)
                 savedURL = dst
                 LRSoundEngine.shared.playClick(pitch: 1.12)
-                statusBanner = "Guardado: \(dst.lastPathComponent)"
+                statusBanner = String(localized: "Guardado: \(dst.lastPathComponent)")
             } catch {
-                statusBanner = "Erro ao guardar: \(error.localizedDescription)"
+                statusBanner = String(localized: "Erro ao guardar: \(error.localizedDescription)")
             }
         }
     }
@@ -1190,7 +1210,7 @@ struct LensRayView: View {
                 VStack {
                     HStack {
                         let badgeText: String = {
-                            if vm.currentOutputURL == nil || vm.peekingOriginal { return "ORIGINAL" }
+                            if vm.currentOutputURL == nil || vm.peekingOriginal { return String(localized: "ORIGINAL") }
                             let code = (vm.currentMode ?? vm.selectedMode).code
                             if let seedHex = vm.currentSeedHex { return "\(code) · \(seedHex)" }
                             return code
@@ -1374,15 +1394,15 @@ struct LensRayView: View {
         HStack(spacing: LRTheme.gutter) {
             VStack(alignment: .leading, spacing: 2) {
                 let headerText: String = vm.needsZap
-                    ? "PARÂMETROS ALTERADOS"
+                    ? String(localized: "PARÂMETROS ALTERADOS")
                     : (vm.sourceURL != nil && vm.currentOutputURL == nil
-                        ? "ARMADO"
-                        : (vm.statusBanner != nil ? "ÓPTICA" : "LENTES"))
+                        ? String(localized: "ARMADO")
+                        : (vm.statusBanner != nil ? String(localized: "ÓPTICA") : String(localized: "LENTES")))
                 let bodyText: String = vm.needsZap
-                    ? "Carrega ZAP (⌘↩)"
+                    ? String(localized: "Carrega ZAP (⌘↩)")
                     : (vm.statusBanner ?? (vm.sourceURL != nil && vm.currentOutputURL == nil
-                        ? "Original · carrega ZAP"
-                        : (vm.lifetimeLenses == 0 ? "Pronto" : "\(vm.lifetimeLenses) geradas")))
+                        ? String(localized: "Original · carrega ZAP")
+                        : (vm.lifetimeLenses == 0 ? String(localized: "Pronto") : String(localized: "\(vm.lifetimeLenses) geradas"))))
                 Text(headerText)
                     .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                     .tracking(0.8)
@@ -1459,11 +1479,7 @@ struct LensRayApp: App {
                         }
                     }
                     if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
-                        window.titlebarAppearsTransparent = true
-                        window.titleVisibility = .hidden
-                        window.styleMask.remove(.fullSizeContentView)
-                        window.backgroundColor = LRTheme.nsChassis
-                        window.isMovableByWindowBackground = true
+                        LensRayDelegate.styleChamber(window)
                     }
                 }
                 .onOpenURL { url in
@@ -1537,6 +1553,24 @@ struct LensRayApp: App {
 }
 
 final class LensRayDelegate: NSObject, NSApplicationDelegate {
+    /// The chamber's look: the title hidden, the chassis colour, the content below the title bar, and the window dragged by
+    /// its background. (The transparent bar asked for here SwiftUI turns back off a moment later, on the scene's window, as
+    /// it always has.) By now SwiftUI has put the window at its saved frame, with the full-size content style. Taking that
+    /// style away keeps the content rectangle, so AppKit grows the window by the title bar (512 → 544 pt), and the
+    /// `.contentSize` scene then trims it from the bottom: the window rose 32 pt on every launch, until it reached the menu
+    /// bar (RGA3-02). The frame goes back to what it was, so the window opens where it was left, at the same size and with
+    /// the content where it always was.
+    @MainActor
+    static func styleChamber(_ win: NSWindow) {
+        let frame = win.frame
+        win.titlebarAppearsTransparent = true
+        win.titleVisibility = .hidden
+        win.styleMask.remove(.fullSizeContentView)
+        win.setFrame(frame, display: true)
+        win.backgroundColor = LRTheme.nsChassis
+        win.isMovableByWindowBackground = true
+    }
+
     private var pendingURLs: [URL] = []
     var onOpenURLs: (([URL]) -> Void)? {
         didSet {

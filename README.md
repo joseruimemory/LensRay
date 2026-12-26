@@ -1,4 +1,4 @@
-# Lens Ray (`v0.1.0`)
+# Lens Ray (`v0.2.0`)
 
 Freeform optical lens & caustic ray gun for macOS — part of the **Arsenal Ray Guns** family (`Mk.VIII Zarkov Coil Disintegrator` · *Flash Gordon Lab*).
 

@@ -20,17 +20,17 @@ public enum LensMode: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .refraction: return "Refracção"
-        case .caustic: return "Cáustica"
-        case .projection: return "Projecção"
+        case .refraction: return String(localized: "Refracção")
+        case .caustic: return String(localized: "Cáustica")
+        case .projection: return String(localized: "Projecção")
         }
     }
 
     public var shortSpec: String {
         switch self {
-        case .refraction: return "01 · Refracção — vidro livre h(x,y)"
-        case .caustic: return "02 · Cáustica — Fresnel + Gaussiana"
-        case .projection: return "03 · Projecção — Magic Window inversa"
+        case .refraction: return String(localized: "01 · Refracção — vidro livre h(x,y)")
+        case .caustic: return String(localized: "02 · Cáustica — Fresnel + Gaussiana")
+        case .projection: return String(localized: "03 · Projecção — Magic Window inversa")
         }
     }
 }
@@ -44,17 +44,17 @@ public enum LensCurvature: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .wave: return "ONDA"
-        case .dune: return "DUNA"
-        case .crystal: return "CRISTAL"
+        case .wave: return String(localized: "ONDA")
+        case .dune: return String(localized: "DUNA")
+        case .crystal: return String(localized: "CRISTAL")
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .wave: return "Suave"
-        case .dune: return "Orgânico"
-        case .crystal: return "Cúspide"
+        case .wave: return String(localized: "Suave")
+        case .dune: return String(localized: "Orgânico")
+        case .crystal: return String(localized: "Cúspide")
         }
     }
 
@@ -89,9 +89,9 @@ public enum LensError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unreadableImage(let u): return "Não foi possível ler: \(u.lastPathComponent)"
-        case .renderFailed: return "Falha ao calcular a lente óptica."
-        case .writeFailed(let u): return "Não foi possível guardar: \(u.lastPathComponent)"
+        case .unreadableImage(let u): return String(localized: "Não foi possível ler: \(u.lastPathComponent)")
+        case .renderFailed: return String(localized: "Falha ao calcular a lente óptica.")
+        case .writeFailed(let u): return String(localized: "Não foi possível guardar: \(u.lastPathComponent)")
         }
     }
 }
@@ -291,15 +291,21 @@ public enum LensEngine {
         let h = max(1, Int((Double(origH) * scale).rounded()))
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(
-            data: &rgba, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.interpolationQuality = .high
-        ctx.setFillColor(CGColor(colorSpace: cs, components: [1, 1, 1, 1])!)
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // The context draws into `rgba` through a pointer that is valid only inside this closure (RB-P2.6): passing
+        // `&rgba` to the initializer gave a pointer the context kept using after the call returned.
+        let drew = rgba.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(
+                data: raw.baseAddress, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.setFillColor(CGColor(colorSpace: cs, components: [1, 1, 1, 1])!)
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else { return nil }
         return (rgba, w, h)
     }
 
@@ -362,11 +368,15 @@ public enum LensEngine {
 
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         var mutableOut = outPixels
-        guard let ctx = CGContext(
-            data: &mutableOut, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let finalImg = ctx.makeImage() else {
+        // The image is made while the pointer to `mutableOut` is valid (RB-P2.6), inside the closure.
+        let finalImg = mutableOut.withUnsafeMutableBytes { raw -> CGImage? in
+            CGContext(
+                data: raw.baseAddress, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.makeImage()
+        }
+        guard let finalImg else {
             throw LensError.renderFailed
         }
         return finalImg
